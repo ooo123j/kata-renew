@@ -2,8 +2,17 @@ name: Katabump Auto Renew
 
 on:
   schedule:
-  - cron: '8 17 * * *'  # 每天 UTC 17:08 (北京时间凌晨 1:08) 错峰分钟,避免整点高峰被丢弃
-  workflow_dispatch: # 允许手动触发
+  # GitHub 定时任务是"尽力而为": 高负载时会延迟, 甚至直接丢弃且不留记录。
+  # 因此每天设多个时间点提高命中率; 当天已成功跑过一次后, 其余时间点会自动跳过(见下方"当天已跑则跳过")。
+  - cron: '8 17 * * *'  # 北京时间 01:08 (主时间)
+  - cron: '8 20 * * *'  # 北京时间 04:08 (兜底)
+  - cron: '8 23 * * *'  # 北京时间 07:08 (兜底)
+  - cron: '8 2 * * *'   # 北京时间 10:08 (兜底)
+  - cron: '8 5 * * *'   # 北京时间 13:08 (兜底)
+  - cron: '8 8 * * *'   # 北京时间 16:08 (兜底)
+  - cron: '8 11 * * *'  # 北京时间 19:08 (兜底)
+  - cron: '8 14 * * *'  # 北京时间 22:08 (兜底)
+  workflow_dispatch: # 允许手动触发(手动触发不受"当天已跑则跳过"限制)
 
 jobs:
   Renew-Katabump:
@@ -14,12 +23,31 @@ jobs:
 
     steps:
     - uses: actions/checkout@v6
+
+    # 仅对定时触发生效: 若 main 分支的 time.txt 日期已是今天(北京), 说明今天已成功跑过, 本次直接跳过
+    - name: 🚫 当天已跑则跳过 (仅定时触发)
+      if: github.event_name == 'schedule'
+      id: gate
+      run: |
+        today=$(TZ=Asia/Shanghai date +%F)
+        git fetch -q origin main || true
+        last=$(git show origin/main:time.txt 2>/dev/null | cut -c1-10)
+        echo "今天(北京): $today | 上次成功运行: ${last:-无}"
+        if [ "$today" = "$last" ]; then
+          echo "今天已经成功运行过, 本次跳过"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: ⚙ 设置 Python
+      if: steps.gate.outputs.skip != 'true'
       uses: actions/setup-python@v6
       with:
         python-version: '3.12'
 
     - name: 🛠️ 安装系统依赖和python依赖
+      if: steps.gate.outputs.skip != 'true'
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
@@ -27,6 +55,7 @@ jobs:
         seleniumbase install chromedriver
 
     - name: ⚙ 设置代理 (sing-box)
+      if: steps.gate.outputs.skip != 'true'
       continue-on-error: true
       env:
         NODE_LINK: ${{ secrets.NODE_LINK }}
@@ -34,6 +63,7 @@ jobs:
         bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
 
     - name: 🚀 运行续期脚本
+      if: steps.gate.outputs.skip != 'true'
       env:
         KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
         KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
@@ -43,8 +73,9 @@ jobs:
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
           python3 app.py
 
-    # 更新时间到time.txt,避免90天未更新导致工作流暂停
+    # 更新时间到time.txt,避免90天未更新导致工作流暂停; 同时作为"当天已跑"的判断依据
     - name: 🕒 更新运行时间
+      if: steps.gate.outputs.skip != 'true'
       continue-on-error: true
       run: |
         git config user.name "github-actions[bot]"
@@ -68,7 +99,7 @@ jobs:
         count=0
         for run_id in $runs; do
           count=$((count + 1))
-          if [ $count -gt 1 ]; then
+          if [ $count -gt 12 ]; then
             echo "删除运行记录: $run_id"
             gh run delete $run_id || true
           fi
