@@ -48,14 +48,22 @@ def send_tg_message(status_icon, status_text, time_left=""):
         "text": text
     }
     
-    try:
-        r = requests.post(url, json=payload, timeout=10)
-        if r.status_code == 200:
-            print("📩 Telegram 通知发送成功！")
-        else:
-            print(f"⚠️ Telegram 通知发送失败: {r.text}")
-    except Exception as e:
-        print(f"⚠️ Telegram 通知发送异常: {e}")
+    # GitHub 运行机器的出口偶尔会被 Telegram 重置连接, 这里自动重试几次
+    last_err = ""
+    for attempt in range(1, 5):
+        try:
+            r = requests.post(url, json=payload, timeout=15)
+            if r.status_code == 200:
+                print("📩 Telegram 通知发送成功！" if attempt == 1 else f"📩 Telegram 通知发送成功！(第 {attempt} 次尝试)")
+                return
+            last_err = f"HTTP {r.status_code}: {r.text}"
+        except Exception as e:
+            last_err = str(e)
+        if attempt < 4:
+            wait = 5 * attempt
+            print(f"⚠️ Telegram 第 {attempt} 次发送未成功 ({last_err}), {wait} 秒后重试...")
+            time.sleep(wait)
+    print(f"⚠️ Telegram 通知发送失败: {last_err}")
 
 #  页面注入脚本
 _EXPAND_JS = """
