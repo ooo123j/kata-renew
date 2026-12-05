@@ -3,7 +3,7 @@ name: Katabump Auto Renew
 on:
   schedule:
   # GitHub 定时任务是"尽力而为": 高负载时会延迟, 甚至直接丢弃且不留记录。
-  # 因此每天设多个时间点提高命中率; 当天已成功跑过一次后, 其余时间点会自动跳过(见下方"当天已跑则跳过")。
+  # 因此每天设多个时间点提高命中率; 当天已完成一次后, 其余时间点会自动跳过(见下方"当天已完成则跳过")。
   - cron: '8 17 * * *'  # 北京时间 01:08 (主时间)
   - cron: '8 20 * * *'  # 北京时间 04:08 (兜底)
   - cron: '8 23 * * *'  # 北京时间 07:08 (兜底)
@@ -12,7 +12,7 @@ on:
   - cron: '8 8 * * *'   # 北京时间 16:08 (兜底)
   - cron: '8 11 * * *'  # 北京时间 19:08 (兜底)
   - cron: '8 14 * * *'  # 北京时间 22:08 (兜底)
-  workflow_dispatch: # 允许手动触发(手动触发不受"当天已跑则跳过"限制)
+  workflow_dispatch: # 允许手动触发(手动触发不受"当天已完成则跳过"限制)
 
 jobs:
   Renew-Katabump:
@@ -24,21 +24,28 @@ jobs:
     steps:
     - uses: actions/checkout@v6
 
-    # 仅对定时触发生效: 若 main 分支的 time.txt 日期已是今天(北京), 说明今天已成功跑过, 本次直接跳过
-    - name: 🚫 当天已跑则跳过 (仅定时触发)
+    # 仅对定时触发生效。读取 main 分支的 state.txt (由下方"记录本次结果"写入), 格式:
+    #   renewed <运行日期> <运行时间>            当天已续约成功 -> 跳过
+    #   notyet <可续约日> <运行日期> <运行时间>   当天已跑但窗口没开 -> 仅当可续约日还没到才跳过
+    # Telegram 未送达 / 登录失败 / 脚本出错 时不会写入 state.txt, 因此当天后面的时间点会自动重试。
+    - name: 🚫 当天已完成则跳过 (仅定时触发)
       if: github.event_name == 'schedule'
       id: gate
       run: |
         today=$(TZ=Asia/Shanghai date +%F)
+        today_utc=$(date -u +%F)
         git fetch -q origin main || true
-        last=$(git show origin/main:time.txt 2>/dev/null | cut -c1-10)
-        echo "今天(北京): $today | 上次成功运行: ${last:-无}"
-        if [ "$today" = "$last" ]; then
-          echo "今天已经成功运行过, 本次跳过"
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+        state=$(git show origin/main:state.txt 2>/dev/null || true)
+        echo "今天(北京): $today | 已记录结果: ${state:-无}"
+        read -r kind arg1 ran_on _ <<< "${state:-none}"
+        skip=false
+        if [ "$kind" = "renewed" ] && [ "$arg1" = "$today" ]; then
+          skip=true
+        elif [ "$kind" = "notyet" ] && [ "$ran_on" = "$today" ] && [[ "$arg1" > "$today_utc" ]]; then
+          skip=true
         fi
+        echo "skip=$skip" >> "$GITHUB_OUTPUT"
+        if [ "$skip" = "true" ]; then echo "今天已完成, 本次跳过"; else echo "今天尚未完成, 继续运行"; fi
 
     - name: ⚙ 设置 Python
       if: steps.gate.outputs.skip != 'true'
@@ -64,28 +71,67 @@ jobs:
 
     - name: 🚀 运行续期脚本
       if: steps.gate.outputs.skip != 'true'
+      id: renew
       env:
         KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
         KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
       run: |
+        set -o pipefail
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
-          python3 app.py
+          python3 app.py 2>&1 | tee renew.log
 
-    # 更新时间到time.txt,避免90天未更新导致工作流暂停; 同时作为"当天已跑"的判断依据
-    - name: 🕒 更新运行时间
-      if: steps.gate.outputs.skip != 'true'
+        # Telegram 没有确认送达 -> 按未完成处理: 不记录结果, 当天后面的时间点会自动重试
+        if ! grep -q "Telegram 通知发送成功" renew.log; then
+          echo "::warning::Telegram 未确认送达, 本次按未完成处理"
+          exit 1
+        fi
+        if grep -q "Your service has been renewed" renew.log; then
+          echo "result=renewed" >> "$GITHUB_OUTPUT"
+        elif grep -q "can't renew your server yet" renew.log; then
+          echo "result=notyet" >> "$GITHUB_OUTPUT"
+        else
+          echo "result=other" >> "$GITHUB_OUTPUT"
+        fi
+
+    # 把本次结果写入 state.txt 并提交, 供后面时间点判断"今天是否已完成"。
+    # 只有"续约成功"或"窗口还没开"才算完成; 登录失败等其它结果不记录, 留给后面的时间点重试。
+    # 同时更新 time.txt 保持仓库活跃, 避免公开仓库长期无提交导致定时任务被停用。
+    - name: 📝 记录本次结果
+      if: steps.gate.outputs.skip != 'true' && (steps.renew.outputs.result == 'renewed' || steps.renew.outputs.result == 'notyet')
       continue-on-error: true
+      env:
+        RESULT: ${{ steps.renew.outputs.result }}
       run: |
+        now=$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')
+        if [ "$RESULT" = "renewed" ]; then
+          echo "renewed $now" > state.txt
+        else
+          # 页面提示形如: You will be able to as of 05 December (in 1 day(s)).
+          until_txt=$(grep -o "as of [0-9]\{1,2\} [A-Za-z]*" renew.log | head -1 | sed 's/as of //')
+          until_iso=""
+          if [ -n "$until_txt" ]; then
+            y=$(date -u +%Y)
+            until_iso=$(date -u -d "$until_txt $y" +%F 2>/dev/null || echo "")
+            # 跨年: 解析出的日期如果早于今天, 说明是明年
+            if [ -n "$until_iso" ] && [[ "$until_iso" < "$(date -u +%F)" ]]; then
+              until_iso=$(date -u -d "$until_txt $((y+1))" +%F 2>/dev/null || echo "$until_iso")
+            fi
+          fi
+          # 解析不出来时按"窗口未开"处理, 避免当天反复重跑
+          [ -z "$until_iso" ] && until_iso="9999-12-31"
+          echo "notyet $until_iso $now" > state.txt
+        fi
+        echo "state.txt: $(cat state.txt)"
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
-        echo "$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')" > time.txt
-        git add time.txt
+        echo "$now" > time.txt
+        git add state.txt time.txt
         if git diff --cached --quiet; then
           echo "No need to commit"
         else
-          git commit -m "⏱️ Auto Update by Github Actions $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')"
+          git commit -m "⏱️ Auto Update by Github Actions $now"
           git pull --rebase origin main || true
           git push origin main
         fi
