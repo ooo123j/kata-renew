@@ -150,3 +150,128 @@ jobs:
             gh run delete $run_id || true
           fi
         done
+
+  # ================= 第二个账号 (独立任务, 与上面的第一个账号互不影响) =================
+  # 在仓库 Secrets 里配置 KATABUMP2_EMAIL / KATABUMP2_PASSWORD 后自动生效; 未配置时直接跳过。
+  # Telegram 通知与第一个账号共用同一个机器人, 消息里的邮箱用来区分是哪个账号。
+  Renew-Katabump-2:
+    needs: Renew-Katabump
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      KATABUMP_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
+      KATABUMP_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      EVENT_NAME: ${{ github.event_name }}
+
+    steps:
+    - uses: actions/checkout@v6
+
+    # 未配置第二个账号 -> 跳过。定时触发且当天已完成 -> 跳过 (规则与第一个账号相同, 记录文件为 state2.txt)。
+    - name: 🚫 未配置或当天已完成则跳过
+      id: gate
+      run: |
+        skip=false
+        if [ -z "$KATABUMP_EMAIL" ] || [ -z "$KATABUMP_PASSWORD" ]; then
+          echo "未配置第二个账号 (KATABUMP2_EMAIL / KATABUMP2_PASSWORD), 跳过"
+          skip=true
+        elif [ "$EVENT_NAME" = "schedule" ]; then
+          today=$(TZ=Asia/Shanghai date +%F)
+          today_utc=$(date -u +%F)
+          git fetch -q origin main || true
+          state=$(git show origin/main:state2.txt 2>/dev/null || true)
+          echo "今天(北京): $today | 已记录结果: ${state:-无}"
+          read -r kind arg1 ran_on _ <<< "${state:-none}"
+          if [ "$kind" = "renewed" ] && [ "$arg1" = "$today" ]; then
+            skip=true
+          elif [ "$kind" = "notyet" ] && [ "$ran_on" = "$today" ] && [[ "$arg1" > "$today_utc" ]]; then
+            skip=true
+          fi
+        fi
+        echo "skip=$skip" >> "$GITHUB_OUTPUT"
+        if [ "$skip" = "true" ]; then echo "本次跳过"; else echo "继续运行第二个账号"; fi
+
+    - name: ⚙ 设置 Python
+      if: steps.gate.outputs.skip != 'true'
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和python依赖
+      if: steps.gate.outputs.skip != 'true'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests
+        seleniumbase install chromedriver
+
+    - name: ⚙ 设置代理 (sing-box)
+      if: steps.gate.outputs.skip != 'true'
+      continue-on-error: true
+      env:
+        NODE_LINK: ${{ secrets.NODE_LINK }}
+      run: |
+        bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+
+    - name: 🚀 运行续期脚本
+      if: steps.gate.outputs.skip != 'true'
+      id: renew
+      run: |
+        set -o pipefail
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+          python3 app.py 2>&1 | tee renew.log
+
+        # Telegram 没有确认送达 -> 按未完成处理: 不记录结果, 当天后面的时间点会自动重试
+        if ! grep -q "Telegram 通知发送成功" renew.log; then
+          echo "::warning::Telegram 未确认送达, 本次按未完成处理"
+          exit 1
+        fi
+        if grep -q "Your service has been renewed" renew.log; then
+          echo "result=renewed" >> "$GITHUB_OUTPUT"
+        elif grep -q "can't renew your server yet" renew.log; then
+          echo "result=notyet" >> "$GITHUB_OUTPUT"
+        else
+          echo "result=other" >> "$GITHUB_OUTPUT"
+        fi
+
+    # 把本次结果写入 state2.txt 并提交 (只写第二个账号自己的记录文件, 不碰第一个账号的 state.txt / time.txt)
+    - name: 📝 记录本次结果
+      if: steps.gate.outputs.skip != 'true' && (steps.renew.outputs.result == 'renewed' || steps.renew.outputs.result == 'notyet')
+      continue-on-error: true
+      env:
+        RESULT: ${{ steps.renew.outputs.result }}
+      run: |
+        now=$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')
+        if [ "$RESULT" = "renewed" ]; then
+          echo "renewed $now" > state2.txt
+        else
+          # 页面提示形如: You will be able to as of 05 December (in 1 day(s)).
+          until_txt=$(grep -o "as of [0-9]\{1,2\} [A-Za-z]*" renew.log | head -1 | sed 's/as of //')
+          until_iso=""
+          if [ -n "$until_txt" ]; then
+            y=$(date -u +%Y)
+            until_iso=$(date -u -d "$until_txt $y" +%F 2>/dev/null || echo "")
+            # 跨年: 解析出的日期如果早于今天, 说明是明年
+            if [ -n "$until_iso" ] && [[ "$until_iso" < "$(date -u +%F)" ]]; then
+              until_iso=$(date -u -d "$until_txt $((y+1))" +%F 2>/dev/null || echo "$until_iso")
+            fi
+          fi
+          # 解析不出来时按"窗口未开"处理, 避免当天反复重跑
+          [ -z "$until_iso" ] && until_iso="9999-12-31"
+          echo "notyet $until_iso $now" > state2.txt
+        fi
+        echo "state2.txt: $(cat state2.txt)"
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add state2.txt
+        if git diff --cached --quiet; then
+          echo "No need to commit"
+        else
+          git commit -m "⏱️ Auto Update (account 2) by Github Actions $now"
+          git pull --rebase origin main || true
+          git push origin main
+        fi
