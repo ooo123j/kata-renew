@@ -77,6 +77,8 @@ jobs:
         KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        IS_PROXY: 'true'
+        PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
       run: |
         set -o pipefail
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
@@ -220,6 +222,9 @@ jobs:
     - name: 🚀 运行续期脚本
       if: steps.gate.outputs.skip != 'true'
       id: renew
+      env:
+        IS_PROXY: 'true'
+        PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
       run: |
         set -o pipefail
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
