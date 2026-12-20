@@ -69,6 +69,15 @@ jobs:
       run: |
         bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
 
+    - name: 🌉 启动本地代理桥接 (HTTPS 代理 -> 本地 HTTP 代理)
+      if: steps.gate.outputs.skip != 'true'
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 1
+        cat bridge.log || true
+
     - name: 🚀 运行续期脚本
       if: steps.gate.outputs.skip != 'true'
       id: renew
@@ -78,7 +87,7 @@ jobs:
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         IS_PROXY: 'true'
-        PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+        PROXY_SERVER: '127.0.0.1:1081'
       run: |
         set -o pipefail
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
@@ -219,12 +228,21 @@ jobs:
       run: |
         bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
 
+    - name: 🌉 启动本地代理桥接 (HTTPS 代理 -> 本地 HTTP 代理)
+      if: steps.gate.outputs.skip != 'true'
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 1
+        cat bridge.log || true
+
     - name: 🚀 运行续期脚本
       if: steps.gate.outputs.skip != 'true'
       id: renew
       env:
         IS_PROXY: 'true'
-        PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+        PROXY_SERVER: '127.0.0.1:1081'
       run: |
         set -o pipefail
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
