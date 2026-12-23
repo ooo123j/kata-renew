@@ -90,12 +90,12 @@ jobs:
             return wait_tok(sb, 8)
         def m_coord(sb, sel, dx=29, tag=""):
             time.sleep(1.5)
-            r = sb.execute_script("return (function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight};})()" % json.dumps(sel))
+            r = sb.execute_script("return (function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,wx:window.screenX,wy:window.screenY};})()" % json.dumps(sel))
             time.sleep(1.5)
             r2 = sb.execute_script("return (function(){var e=document.querySelector(%s); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height};})()" % json.dumps(sel))
             r.update(r2)
             print("  rect:", json.dumps(r), flush=True)
-            wr = sb.driver.get_window_rect()
+            wr = {"x": r.get("wx") or 0, "y": r.get("wy") or 0}
             dpr = r.get("dpr") or 1
             side = (r["ow"] - r["iw"]) / 2.0
             top = (r["oh"] - r["ih"]) - side
