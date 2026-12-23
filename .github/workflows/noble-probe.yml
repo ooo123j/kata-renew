@@ -1,0 +1,160 @@
+name: NobleHost probe via proxy (temporary)
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和python依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests pyautogui pillow
+        seleniumbase install chromedriver
+
+    # 用新主机和端口替换现有代理地址的 host:port, 账号密码沿用现有 Secret; 同时测 https / http 哪种协议可用
+    - name: 🔌 测试新代理
+      id: pick
+      env:
+        UP: ${{ secrets.HTTPS_PROXY_URL }}
+        NEW_HOST: tubo.datipy.us.ci
+        NEW_PORT: '8997'
+      run: |
+        python3 - <<'PY'
+        import os, requests
+        from urllib.parse import urlsplit, quote
+        raw = os.environ.get("UP", "").strip()
+        u = urlsplit(raw if "://" in raw else "https://" + raw)
+        host, port = os.environ["NEW_HOST"], os.environ["NEW_PORT"]
+        user = quote(u.username or "", safe=""); pw = quote(u.password or "", safe="")
+        auth = ("%s:%s@" % (user, pw)) if user else ""
+        picked = None
+        for scheme in ("https", "http"):
+            cand = "%s://%s%s:%s" % (scheme, auth, host, port)
+            try:
+                r = requests.get("https://api.ip.sb/ip", proxies={"http": cand, "https": cand}, timeout=25)
+                ip = r.text.strip()[:50]
+                print("scheme=%s status=%s ip=%s" % (scheme, r.status_code, ip), flush=True)
+                if r.status_code == 200 and picked is None and "." in ip:
+                    picked = cand
+            except Exception as e:
+                print("scheme=%s err=%s" % (scheme, repr(e)[:150]), flush=True)
+        if picked:
+            print("::add-mask::%s" % picked)
+            with open(os.environ["GITHUB_ENV"], "a") as f:
+                f.write("NEW_UPSTREAM=%s\n" % picked)
+            print("PICKED")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write("picked=true\n")
+        else:
+            print("NO_WORKING")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write("picked=false\n")
+        PY
+
+    - name: 🌉 启动本地代理桥接 (兼容 http / https 上游)
+      if: steps.pick.outputs.picked == 'true'
+      run: |
+        python3 - <<'PY'
+        src = open("local_bridge.py", encoding="utf-8").read()
+        src = src.replace('UP_PORT = u.port or 443', 'UP_PORT = u.port or (443 if u.scheme == "https" else 80)')
+        src = src.replace('s = ctx.wrap_socket(raw, server_hostname=UP_HOST)', 's = ctx.wrap_socket(raw, server_hostname=UP_HOST) if u.scheme == "https" else raw')
+        open("bridge_any.py", "w", encoding="utf-8").write(src)
+        print("bridge_any ready")
+        PY
+        nohup python3 bridge_any.py > bridge.log 2>&1 &
+        sleep 2
+        cat bridge.log || true
+        echo "via-bridge ip: $(curl -sS -m 30 -x http://127.0.0.1:1081 https://api.ip.sb/ip 2>&1 | head -c 120)"
+
+    - name: 🚀 人机验证探测
+      if: steps.pick.outputs.picked == 'true'
+      run: |
+        set +e
+        cat > probe.py <<'PY'
+        from seleniumbase import SB
+        import time, json
+        import pyautogui
+        SOLVED_JS = """(function(){var a=document.querySelectorAll('input[name="cf-turnstile-response"]');for(var k=0;k<a.length;k++){if(a[k].value&&a[k].value.length>20)return true;}return false;})()"""
+        def solved(sb):
+            try: return bool(sb.execute_script(SOLVED_JS))
+            except Exception: return False
+        def wait_solved(sb, secs):
+            t0 = time.time()
+            while time.time() - t0 < secs:
+                if solved(sb): return True
+                time.sleep(0.5)
+            return solved(sb)
+        def click_box(sb, sel, dx=29):
+            r = sb.execute_script("return (function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,wx:window.screenX,wy:window.screenY};})()" % json.dumps(sel))
+            time.sleep(1.5)
+            r2 = sb.execute_script("return (function(){var e=document.querySelector(%s); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y};})()" % json.dumps(sel))
+            r["x"], r["y"] = r2["x"], r2["y"]
+            dpr = r.get("dpr") or 1
+            side = (r["ow"] - r["iw"]) / 2.0
+            top = (r["oh"] - r["ih"]) - side
+            px = (r.get("wx") or 0) + side + (r["x"] + dx) * dpr
+            py = (r.get("wy") or 0) + top + (r["y"] + r["h"] / 2.0) * dpr
+            print("  click %d,%d" % (px, py), flush=True)
+            pyautogui.moveTo(px - 6, py + 3, duration=0.3)
+            pyautogui.moveTo(px, py, duration=0.2)
+            pyautogui.mouseDown(); time.sleep(0.08); pyautogui.mouseUp()
+            return wait_solved(sb, 10)
+        def check(sb, label, url, form_sel, widget_sel):
+            print("=== %s ===" % label, flush=True)
+            sb.uc_open_with_reconnect(url, reconnect_time=6)
+            for i in range(30):
+                try: ready = bool(sb.execute_script("return !!document.querySelector(%s);" % json.dumps(form_sel)))
+                except Exception: ready = False
+                if ready: break
+                time.sleep(3)
+            print("FORM_READY title=%s" % sb.get_title()[:60], flush=True)
+            if wait_solved(sb, 12):
+                print("RESULT %s solved=True method=auto" % label, flush=True)
+                return
+            for dx in (29, 22, 36):
+                if click_box(sb, widget_sel, dx):
+                    print("RESULT %s solved=True method=click dx=%d" % (label, dx), flush=True)
+                    sb.save_screenshot(label + ".png")
+                    return
+            try: sb.uc_gui_click_captcha()
+            except Exception as e: print("  handle err", repr(e)[:120], flush=True)
+            if wait_solved(sb, 10):
+                print("RESULT %s solved=True method=uc_gui" % label, flush=True)
+                return
+            print("RESULT %s solved=False" % label, flush=True)
+            sb.save_screenshot(label + ".png")
+        with SB(uc=True, headless=False, proxy="127.0.0.1:1081") as sb:
+            try: sb.driver.set_window_size(1900, 1000)
+            except Exception: pass
+            try:
+                sb.open("https://api.ip.sb/ip"); print("EXIT_IP:", (sb.get_text("body") or "").strip(), flush=True)
+            except Exception as e: print("IP_ERR", repr(e)[:160], flush=True)
+            try: check(sb, "katabump", "https://dashboard.katabump.com/auth/login", "#login-form", ".cf-turnstile")
+            except Exception as e: print("KATA_ERR", repr(e)[:200], flush=True)
+            try: check(sb, "noblehost", "https://game.noblehost.cc/login", "#loginForm", "#turnstile-login")
+            except Exception as e: print("NOBLE_ERR", repr(e)[:200], flush=True)
+        PY
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
+        echo "PY_EXIT=$?"
+        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 50
+
+    - name: 保存截图
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: probe-shot
+        path: "*.png"
+        if-no-files-found: ignore
+        retention-days: 1
