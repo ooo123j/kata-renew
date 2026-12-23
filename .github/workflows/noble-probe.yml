@@ -58,14 +58,6 @@ jobs:
         else:
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                 f.write("picked=false\n")
-        try:
-            h = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
-            r = requests.get("https://game.noblehost.cc/login", proxies={"http": cand, "https": cand}, timeout=30, headers=h)
-            body = r.text or ""
-            m = re.search(r"<title>(.*?)</title>", body, re.S | re.I)
-            print("page status=%s final_url=%s title=%s len=%d banned_word=%s" % (r.status_code, r.url[:90], (m.group(1).strip()[:60] if m else ""), len(body), ("banned" in body.lower())), flush=True)
-        except Exception as e:
-            print("page err=%s" % repr(e)[:200], flush=True)
         PY
 
     - name: 🌉 启动本地代理桥接 (兼容 http / https 上游)
