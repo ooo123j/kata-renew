@@ -126,7 +126,15 @@ jobs:
                 print("RESULT %s solved=True method=auto" % label, flush=True)
                 return
             for dx in (29, 22, 36):
-                if click_box(sb, widget_sel, dx):
+                try:
+                    hit = click_box(sb, widget_sel, dx)
+                except Exception as e:
+                    hit = False
+                    print("  click_err", repr(e)[:600], flush=True)
+                    try: print("  page:", sb.get_current_url(), sb.get_title()[:60], flush=True)
+                    except Exception: pass
+                    time.sleep(1)
+                if hit:
                     print("RESULT %s solved=True method=click dx=%d" % (label, dx), flush=True)
                     sb.save_screenshot(label + ".png")
                     return
@@ -146,7 +154,7 @@ jobs:
             try: check(sb, "katabump", "https://dashboard.katabump.com/auth/login", "#login-form", ".cf-turnstile")
             except Exception as e: print("KATA_ERR", repr(e)[:200], flush=True)
             try: check(sb, "noblehost", "https://game.noblehost.cc/login", "#loginForm", "#turnstile-login")
-            except Exception as e: print("NOBLE_ERR", repr(e)[:200], flush=True)
+            except Exception as e: print("NOBLE_ERR", repr(e)[:600], flush=True)
         PY
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
         echo "PY_EXIT=$?"
