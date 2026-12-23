@@ -3,10 +3,10 @@ name: LunesHost Auto Login (DrissionPage)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '35 3 * * *'
-      timezone: 'Asia/Shanghai'
-    - cron: '35 15 * * *'
-      timezone: 'Asia/Shanghai'
+    # UTC 19:35 = 北京时间 03:35
+    - cron: '35 19 * * *'
+    # UTC 07:35 = 北京时间 15:35
+    - cron: '35 7 * * *'
 
 concurrency:
   group: lunes-host-auto-login
