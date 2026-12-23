@@ -165,6 +165,22 @@ def dom_dump(sb, tag=""):
             out.push('EL '+e.tagName+' cls='+e.className+' @ '+Math.round(r2.x)+','+Math.round(r2.y)+' '+Math.round(r2.width)+'x'+Math.round(r2.height));}
           var t = document.querySelectorAll('[name="cf-turnstile-response"],[name="g-recaptcha-response"]');
           for (var k=0;k<t.length;k++){out.push('TOK '+t[k].tagName+' name='+t[k].name+' len='+((t[k].value||'').length));}
+          try{
+            var host=document.querySelector('.g-recaptcha');
+            if(host){
+              out.push('HOST kids='+host.childElementCount+' shadow='+(host.shadowRoot?'open':'none')+' html='+String(host.innerHTML).replace(/\s+/g,' ').slice(0,260));
+              var open=0, close=0;
+              var all=document.querySelectorAll('*');
+              for(var q=0;q<all.length;q++){ if(all[q].shadowRoot) open++; }
+              out.push('SHADOW_HOSTS='+open+' turnstile='+(typeof window.turnstile));
+              if(host.shadowRoot){
+                var sa=host.shadowRoot.querySelectorAll('*');
+                for(var w=0;w<Math.min(sa.length,12);w++){var se=sa[w]; var sr=se.getBoundingClientRect(); out.push('SD '+se.tagName+' '+(se.type||'')+' '+String(se.className||'').slice(0,30)+' @ '+Math.round(sr.x)+','+Math.round(sr.y)+' '+Math.round(sr.width)+'x'+Math.round(sr.height));}
+              }
+            }
+            var res=performance.getEntriesByType('resource').filter(function(e){return /challenges\.cloudflare\.com|turnstile/.test(e.name);});
+            out.push('RES='+res.length+':'+res.map(function(e){return e.name.split('/').slice(-1)[0].slice(0,30)+'('+Math.round(e.duration)+')';}).join(','));
+          }catch(e2){ out.push('diagerr '+e2); }
           return out.join(' || ');
         })();""")
         log("DOM%s: %s" % (gate_tag(tag), info))
@@ -221,8 +237,44 @@ def main():
         log("TURNSTILE auto: %s" % solved)
         if not solved:
             dom_dump(sb, "before-click")
+            # 先在 .g-recaptcha 内 (含 open shadow DOM) 找真正的 checkbox 元素, 点它的中心
+            deep = r'''return (function(){
+              function find(root){
+                var all = root.querySelectorAll('*');
+                for (var i=0;i<all.length;i++){
+                  var e=all[i];
+                  if (e.tagName==='INPUT' && (String(e.type)==='checkbox' || /checkbox/i.test(String(e.name)+String(e.id)+String(e.className)))) return e;
+                  if (e.tagName==='BUTTON' && /checkbox/i.test(String(e.className)+String(e.id))) return e;
+                  if (e.shadowRoot){ var r=find(e.shadowRoot); if (r) return r; }
+                }
+                return null;
+              }
+              var host=document.querySelector('.g-recaptcha, div[class*=turnstile]');
+              if(!host) return null;
+              var x=null;
+              if(host.shadowRoot) x=find(host.shadowRoot);
+              if(!x) x=find(host);
+              if(!x) return null;
+              x.scrollIntoView({block:'center'});
+              var b=x.getBoundingClientRect();
+              return {x:b.x,y:b.y,w:b.width,h:b.height,iw:window.innerWidth,ih:window.innerHeight,tag:x.tagName};
+            })()'''
+            for _try in range(3):
+                dr = sb.execute_script(deep)
+                if not dr:
+                    log("DEEP checkbox: not found")
+                    break
+                time.sleep(1.0)
+                dr = sb.execute_script(deep)
+                log("DEEP checkbox %s @ (%.0f,%.0f) %.0fx%.0f" % (dr.get("tag"), dr["x"], dr["y"], dr["w"], dr["h"]))
+                _cdp_click(sb, dr["x"] + dr["w"]/2.0, dr["y"] + dr["h"]/2.0)
+                if wait_token(sb, 12):
+                    solved = True
+                    log("TURNSTILE click ok: deep shadow checkbox")
+                    break
+                dom_dump(sb, "deep_retry%d" % _try)
             sels = (".g-recaptcha", "div[class*=turnstile]", "iframe[src*='challenges.cloudflare.com']")
-            for sel in sels:
+            for sel in (sels if not solved else ()):
                 for dx in (30, 34):
                     r = click_widget(sb, sel, dx)
                     log("TURNSTILE click try sel=%s dx=%d -> %s" % (sel, dx, r))
