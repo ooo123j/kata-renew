@@ -96,43 +96,50 @@ def wait_token(sb, secs):
     return has_token(sb)
 
 
-def click_widget(sb, sel, dx=28):
-    """用真实鼠标点击 Turnstile 复选框 (Selenium 的 click 进不了跨域 iframe)"""
+def _cdp_click(sb, x, y):
+    """用 CDP 在视口坐标 (CSS px) 派发真实鼠标事件, 不受窗口位置/滚动影响"""
+    d = sb.driver
+    x = float(x); y = float(y)
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x - 30, "y": y + 12, "buttons": 0})
+    time.sleep(0.15)
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x - 12, "y": y + 5, "buttons": 0})
+    time.sleep(0.15)
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0})
+    time.sleep(0.2)
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1, "buttons": 1})
+    time.sleep(0.09)
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1, "buttons": 0})
+
+
+def click_widget(sb, sel, dx=30):
+    """点 Turnstile 复选框: 每次现取元素位置 -> CDP 鼠标点击 (跨域 iframe 无法用 Selenium click)"""
     try:
-        r = sb.execute_script(
-            "return (function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'});"
-            " var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio||1,"
-            " ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,wx:window.screenX||0,wy:window.screenY||0};})()"
-            % json.dumps(sel)
-        )
-        if not r:
-            log("  widget not found: %s" % sel)
-            return False
-        time.sleep(0.8)
-        r2 = sb.execute_script(
-            "return (function(){var e=document.querySelector(%s); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x,y:b.y};})()"
-            % json.dumps(sel)
-        )
-        if not r2:
-            log("  widget rect2 not found: %s" % sel)
-            return False
-        if pyautogui is None:
-            log("  pyautogui None")
-            return False
-        dpr = r.get("dpr") or 1
-        side = ((r.get("ow") or 0) - (r.get("iw") or 0)) / 2.0
-        top = ((r.get("oh") or 0) - (r.get("ih") or 0)) - side
-        px = (r.get("wx") or 0) + side + (r2["x"] + dx) * dpr
-        py = (r.get("wy") or 0) + top + (r2["y"] + (r.get("h") or 0) / 2.0) * dpr
-        px = int(max(1, min(1918, px)))
-        py = int(max(1, min(1078, py)))
-        log("  click widget at screen %d,%d" % (px, py))
-        pyautogui.moveTo(px - 8, py + 3, duration=0.3)
-        pyautogui.moveTo(px, py, duration=0.2)
-        pyautogui.mouseDown()
-        time.sleep(0.08)
-        pyautogui.mouseUp()
-        return wait_token(sb, 10)
+        for attempt in range(2):
+            r = sb.execute_script(
+                "return (function(){var e=document.querySelector(%s); if(!e){return null;}"
+                " e.scrollIntoView({block:'center'}); return 1;})()" % json.dumps(sel)
+            )
+            if not r:
+                log("  widget not found: %s" % sel)
+                return False
+            time.sleep(0.9)
+            rect = sb.execute_script(
+                "return (function(){var e=document.querySelector(%s); if(!e) return null; var b=e.getBoundingClientRect();"
+                " return {x:b.x,y:b.y,w:b.width,h:b.height,iw:window.innerWidth,ih:window.innerHeight};})()" % json.dumps(sel)
+            )
+            if not rect:
+                log("  widget rect missing: %s" % sel)
+                return False
+            cx = rect["x"] + dx
+            cy = rect["y"] + rect["h"] / 2.0
+            if rect["x"] < 0 or rect["y"] < 0 or cy > rect["ih"]:
+                log("  widget offscreen: x=%.0f y=%.0f ih=%s" % (rect["x"], rect["y"], rect["ih"]))
+            log("  cdp click sel=%s at (%.0f,%.0f) rect=(%.0f,%.0f,%.0fx%.0f) try=%d" % (sel, cx, cy, rect["x"], rect["y"], rect["w"], rect["h"], attempt))
+            _cdp_click(sb, cx, cy)
+            if wait_token(sb, 12):
+                return True
+            dom_dump(sb, "retry%d" % attempt)
+        return False
     except Exception as e:
         log("  click_widget err: %r" % (e,))
         return False
@@ -214,9 +221,9 @@ def main():
         log("TURNSTILE auto: %s" % solved)
         if not solved:
             dom_dump(sb, "before-click")
-            sels = ("iframe[src*='challenges.cloudflare.com']", ".g-recaptcha", "div[class*=turnstile]")
+            sels = (".g-recaptcha", "div[class*=turnstile]", "iframe[src*='challenges.cloudflare.com']")
             for sel in sels:
-                for dx in (28, 22, 36):
+                for dx in (30, 34):
                     r = click_widget(sb, sel, dx)
                     log("TURNSTILE click try sel=%s dx=%d -> %s" % (sel, dx, r))
                     if r:
