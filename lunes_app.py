@@ -69,7 +69,7 @@ def tg_send(text):
         return False
 
 
-TOKEN_JS = r"""(function(){
+TOKEN_JS = r"""return (function(){
   var sels = ['textarea[name="g-recaptcha-response"]','input[name="g-recaptcha-response"]',
               'textarea[name="cf-turnstile-response"]','input[name="cf-turnstile-response"]'];
   for (var i=0;i<sels.length;i++){
@@ -77,7 +77,7 @@ TOKEN_JS = r"""(function(){
     if (e && e.value && e.value.length > 20) { return e.value; }
   }
   return '';
-})()"""
+})();"""
 
 
 def has_token(sb):
@@ -100,7 +100,7 @@ def click_widget(sb, sel, dx=28):
     """用真实鼠标点击 Turnstile 复选框 (Selenium 的 click 进不了跨域 iframe)"""
     try:
         r = sb.execute_script(
-            "(function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'});"
+            "return (function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'});"
             " var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio||1,"
             " ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,wx:window.screenX||0,wy:window.screenY||0};})()"
             % json.dumps(sel)
@@ -110,7 +110,7 @@ def click_widget(sb, sel, dx=28):
             return False
         time.sleep(0.8)
         r2 = sb.execute_script(
-            "(function(){var e=document.querySelector(%s); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x,y:b.y};})()"
+            "return (function(){var e=document.querySelector(%s); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x,y:b.y};})()"
             % json.dumps(sel)
         )
         if not r2:
@@ -148,7 +148,7 @@ def page_text(sb, n=400):
 
 def dom_dump(sb, tag=""):
     try:
-        info = sb.execute_script(r"""(function(){
+        info = sb.execute_script(r"""return (function(){
           var out = [];
           var ifr = document.querySelectorAll('iframe');
           for (var i=0;i<ifr.length;i++){var f=ifr[i]; var r=f.getBoundingClientRect();
@@ -159,7 +159,7 @@ def dom_dump(sb, tag=""):
           var t = document.querySelectorAll('[name="cf-turnstile-response"],[name="g-recaptcha-response"]');
           for (var k=0;k<t.length;k++){out.push('TOK '+t[k].tagName+' name='+t[k].name+' len='+((t[k].value||'').length));}
           return out.join(' || ');
-        })()""")
+        })();""")
         log("DOM%s: %s" % (gate_tag(tag), info))
     except Exception as e:
         log("dom_dump err %r" % (e,))
