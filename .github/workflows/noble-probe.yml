@@ -51,9 +51,10 @@ jobs:
             except Exception as e:
                 print("scheme=%s err=%s" % (scheme, repr(e)[:150]), flush=True)
         if picked:
-            print("::add-mask::%s" % picked)
-            with open(os.environ["GITHUB_ENV"], "a") as f:
-                f.write("NEW_UPSTREAM=%s\n" % picked)
+            tf = os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "new_upstream.txt")
+            with open(tf, "w") as f:
+                f.write(picked)
+            os.chmod(tf, 0o600)
             print("PICKED")
             with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                 f.write("picked=true\n")
@@ -66,6 +67,7 @@ jobs:
     - name: 🌉 启动本地代理桥接 (兼容 http / https 上游)
       if: steps.pick.outputs.picked == 'true'
       run: |
+        export BRIDGE_UPSTREAM="$(cat "$RUNNER_TEMP/new_upstream.txt")"
         python3 - <<'PY'
         src = open("local_bridge.py", encoding="utf-8").read()
         src = src.replace('UP_PORT = u.port or 443', 'UP_PORT = u.port or (443 if u.scheme == "https" else 80)')
