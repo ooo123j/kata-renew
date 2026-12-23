@@ -210,7 +210,44 @@ def _activate_window():
 #     except Exception:
 #         os.system(f"xdotool mousemove {x} {y} click 1 2>/dev/null")
 
-#  人机验证处理（使用 SeleniumBase 内置 uc_gui_click_captcha）
+#  真实鼠标点击 Turnstile 复选框 (2026-12-23 新增)
+#  SeleniumBase 自带的 uc_gui_click_captcha 在 GitHub 服务器上已经点不过, 改为自己按元素位置换算成屏幕坐标,
+#  用真实鼠标点击复选框左侧的小方框 (dx=29 为复选框中心)。
+_TS_BOX_JS = """
+return (function(){
+    var e = document.querySelector('.cf-turnstile');
+    if (!e) return null;
+    e.scrollIntoView({block: 'center'});
+    var b = e.getBoundingClientRect();
+    return {x: b.x, y: b.y, w: b.width, h: b.height,
+            dpr: window.devicePixelRatio || 1,
+            ow: window.outerWidth, iw: window.innerWidth,
+            oh: window.outerHeight, ih: window.innerHeight,
+            wx: window.screenX || 0, wy: window.screenY || 0};
+})()
+"""
+def _click_turnstile_box(sb, dx: int = 29) -> bool:
+    r = sb.execute_script(_TS_BOX_JS)
+    if not r:
+        return False
+    time.sleep(1.2)
+    r2 = sb.execute_script("return (function(){var e=document.querySelector('.cf-turnstile'); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x, y:b.y};})()")
+    if not r2:
+        return False
+    side = (r["ow"] - r["iw"]) / 2.0            # 窗口左右边框宽度
+    top = (r["oh"] - r["ih"]) - side            # 地址栏 + 标签栏高度
+    px = r["wx"] + side + (r2["x"] + dx) * r["dpr"]
+    py = r["wy"] + top + (r2["y"] + r["h"] / 2.0) * r["dpr"]
+    print(f"🖱️ 点击 Turnstile 复选框 屏幕坐标 ({int(px)}, {int(py)})")
+    import pyautogui
+    pyautogui.moveTo(px - 6, py + 3, duration=0.3)
+    pyautogui.moveTo(px, py, duration=0.2)
+    pyautogui.mouseDown()
+    time.sleep(0.08)
+    pyautogui.mouseUp()
+    return True
+
+#  人机验证处理: 先用真实鼠标点复选框, 点不过再退回 SeleniumBase 自带方法
 def handle_turnstile(sb) -> bool:
     print("🔍 处理 Cloudflare Turnstile 验证...")
     time.sleep(2)
@@ -226,18 +263,28 @@ def handle_turnstile(sb) -> bool:
         except Exception: pass
         time.sleep(0.5)
 
-    # 使用 SeleniumBase 内置 uc_gui_click_captcha 处理 Turnstile
-    # 该方法自动完成：检测验证码类型 → 定位 iframe → 计算坐标 → PyAutoGUI 平滑点击
     for attempt in range(6):
         if sb.execute_script(_SOLVED_JS):
             print(f"✅ Turnstile 通过（第 {attempt} 次尝试）")
             return True
 
-        print(f"🖱️ 第 {attempt + 1} 次调用 uc_gui_click_captcha...")
-        try:
-            sb.uc_gui_click_captcha()
-        except Exception as e:
-            print(f"⚠️ uc_gui_click_captcha 调用异常: {e}")
+        if attempt < 3:
+            print(f"🖱️ 第 {attempt + 1} 次尝试: 真实鼠标点击复选框...")
+            try:
+                if not _click_turnstile_box(sb):
+                    print("⚠️ 没找到 Turnstile 验证框")
+                    time.sleep(1)
+                    continue
+            except Exception as e:
+                print(f"⚠️ 点击异常: {e}")
+                time.sleep(1)
+                continue
+        else:
+            print(f"🖱️ 第 {attempt + 1} 次调用 uc_gui_click_captcha...")
+            try:
+                sb.uc_gui_click_captcha()
+            except Exception as e:
+                print(f"⚠️ uc_gui_click_captcha 调用异常: {e}")
 
         # 等待验证结果（最多 8 秒）
         for _ in range(16):
