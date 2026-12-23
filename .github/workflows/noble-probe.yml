@@ -1,0 +1,94 @@
+name: NobleHost probe via proxy (temporary)
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和python依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests
+        seleniumbase install chromedriver
+
+    - name: 🌉 启动本地代理桥接
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 2
+        echo "bridge listening: $( (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -c '127.0.0.1:1081' )"
+
+    - name: 🚀 浏览器探测
+      run: |
+        set +e
+        cat > probe.py <<'PY'
+        from seleniumbase import SB
+        import time, json
+        PROXY = "127.0.0.1:1081"
+        with SB(uc=True, headless=False, proxy=PROXY) as sb:
+            print("SB_STARTED", flush=True)
+            try:
+                sb.open("https://api.ip.sb/ip")
+                print("EXIT_IP:", (sb.get_text("body") or "").strip(), flush=True)
+            except Exception as e:
+                print("EXIT_IP_ERR", repr(e)[:300], flush=True)
+            sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
+            print("OPENED", flush=True)
+            time.sleep(12)
+            for i in range(20):
+                t = (sb.get_title() or "").lower()
+                if "moment" not in t and "attention" not in t:
+                    break
+                time.sleep(1)
+            print("URL:", sb.get_current_url(), flush=True)
+            print("TITLE:", sb.get_title(), flush=True)
+            try:
+                print("BODY:", (sb.get_text("body") or "")[:500].replace("\n", " | "), flush=True)
+            except Exception as e:
+                print("BODY_ERR", repr(e)[:200], flush=True)
+            try:
+                info = sb.execute_script("""
+                (function(){
+                  var f = Array.from(document.querySelectorAll('form')).map(function(x){
+                    return {action: (x.action||'').slice(0,80), method: x.method,
+                      inputs: Array.from(x.querySelectorAll('input,button,select')).map(function(i){return i.tagName.toLowerCase()+':'+(i.type||'')+':'+(i.name||'')+(i.id?('#'+i.id):'');})};
+                  });
+                  var ts = !!document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [data-sitekey]');
+                  var ids = Array.from(document.querySelectorAll('[id]')).map(function(e){return e.id;}).filter(function(v){return /turnstile|captcha|renew|login/i.test(v);}).slice(0,15);
+                  return {forms: f, turnstile: ts, ids: ids};
+                })()
+                """)
+                print("INFO:", json.dumps(info)[:3000], flush=True)
+            except Exception as e:
+                print("INFO_ERR", repr(e)[:200], flush=True)
+            try:
+                sb.save_screenshot("probe.png")
+                print("SHOT_SAVED", flush=True)
+            except Exception as e:
+                print("SHOT_ERR", repr(e)[:200], flush=True)
+        PY
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
+        echo "PY_EXIT=$?"
+        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 60
+
+    - name: 保存截图
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: probe-shot
+        path: probe.png
+        if-no-files-found: ignore
+        retention-days: 1
