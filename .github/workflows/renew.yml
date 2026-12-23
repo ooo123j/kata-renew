@@ -58,7 +58,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-        pip install seleniumbase requests
+        pip install seleniumbase requests pyautogui pillow
         seleniumbase install chromedriver
 
     - name: ⚙ 设置代理 (sing-box)
@@ -74,6 +74,8 @@ jobs:
       env:
         BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
       run: |
+        # 2026-12-23 起改用能通过 Cloudflare 人机验证的新代理出口 (账号密码沿用 Secret HTTPS_PROXY_URL, 只替换主机和端口)
+        export BRIDGE_UPSTREAM="$(BRIDGE_UPSTREAM="$BRIDGE_UPSTREAM" python3 -c 'import os,re;u=os.environ["BRIDGE_UPSTREAM"].strip();u=u if "://" in u else "https://"+u;h,s,t=u.rpartition("@");print(h+s+re.sub(r"^[^:/]+(:[0-9]+)?/?$","tubo.datipy.us.ci:8997",t))')"
         nohup python3 local_bridge.py > bridge.log 2>&1 &
         sleep 1
         cat bridge.log || true
@@ -217,7 +219,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-        pip install seleniumbase requests
+        pip install seleniumbase requests pyautogui pillow
         seleniumbase install chromedriver
 
     - name: ⚙ 设置代理 (sing-box)
@@ -233,6 +235,8 @@ jobs:
       env:
         BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
       run: |
+        # 2026-12-23 起改用能通过 Cloudflare 人机验证的新代理出口 (账号密码沿用 Secret HTTPS_PROXY_URL, 只替换主机和端口)
+        export BRIDGE_UPSTREAM="$(BRIDGE_UPSTREAM="$BRIDGE_UPSTREAM" python3 -c 'import os,re;u=os.environ["BRIDGE_UPSTREAM"].strip();u=u if "://" in u else "https://"+u;h,s,t=u.rpartition("@");print(h+s+re.sub(r"^[^:/]+(:[0-9]+)?/?$","tubo.datipy.us.ci:8997",t))')"
         nohup python3 local_bridge.py > bridge.log 2>&1 &
         sleep 1
         cat bridge.log || true
