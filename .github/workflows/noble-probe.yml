@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v6
 
@@ -31,64 +31,83 @@ jobs:
         sleep 2
         echo "bridge listening: $( (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -c '127.0.0.1:1081' )"
 
-    - name: 🚀 浏览器探测
+    - name: 🚀 人机验证探测
       run: |
         set +e
         cat > probe.py <<'PY'
         from seleniumbase import SB
         import time, json
         PROXY = "127.0.0.1:1081"
+        SOLVED_JS = """(function(){var i=document.querySelector('input[name="cf-turnstile-response"]');return !!(i&&i.value&&i.value.length>20);})()"""
+        WIDGET_JS = """
+        (function(){
+          var w = document.querySelector('#turnstile-login, .cf-turnstile, [data-sitekey]');
+          var i = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+          var r = i ? i.getBoundingClientRect() : null;
+          return {widget: w ? w.outerHTML.replace(/\\s+/g,' ').slice(0,300) : null,
+                  iframe: i ? {src: i.src.slice(0,90), title: i.title, w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.x), y: Math.round(r.y)} : null};
+        })()
+        """
+        def check(sb, label, url):
+            print("=== %s ===" % label, flush=True)
+            sb.uc_open_with_reconnect(url, reconnect_time=6)
+            time.sleep(8)
+            print("URL:", sb.get_current_url(), flush=True)
+            print("TITLE:", sb.get_title(), flush=True)
+            try:
+                print("WIDGET:", json.dumps(sb.execute_script(WIDGET_JS))[:700], flush=True)
+            except Exception as e:
+                print("WIDGET_ERR", repr(e)[:200], flush=True)
+            ok = False
+            for i in range(8):
+                if sb.execute_script(SOLVED_JS):
+                    ok = True
+                    print("SILENT_PASS after %ds" % i, flush=True)
+                    break
+                time.sleep(1)
+            for attempt in range(6):
+                if ok:
+                    break
+                try:
+                    sb.uc_gui_click_captcha()
+                except Exception as e:
+                    print("click_err", repr(e)[:200], flush=True)
+                for _ in range(16):
+                    time.sleep(0.5)
+                    if sb.execute_script(SOLVED_JS):
+                        ok = True
+                        break
+                print("attempt %d solved=%s" % (attempt + 1, ok), flush=True)
+            print("RESULT %s turnstile_solved=%s" % (label, ok), flush=True)
+            try:
+                print("BODY:", (sb.get_text("body") or "")[:300].replace("\n", " | "), flush=True)
+            except Exception as e:
+                print("BODY_ERR", repr(e)[:200], flush=True)
+            sb.save_screenshot(label + ".png")
         with SB(uc=True, headless=False, proxy=PROXY) as sb:
-            print("SB_STARTED", flush=True)
             try:
                 sb.open("https://api.ip.sb/ip")
                 print("EXIT_IP:", (sb.get_text("body") or "").strip(), flush=True)
             except Exception as e:
                 print("EXIT_IP_ERR", repr(e)[:300], flush=True)
-            sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
-            print("OPENED", flush=True)
-            time.sleep(12)
-            for i in range(20):
-                t = (sb.get_title() or "").lower()
-                if "moment" not in t and "attention" not in t:
-                    break
-                time.sleep(1)
-            print("URL:", sb.get_current_url(), flush=True)
-            print("TITLE:", sb.get_title(), flush=True)
             try:
-                print("BODY:", (sb.get_text("body") or "")[:500].replace("\n", " | "), flush=True)
+                check(sb, "noblehost", "https://game.noblehost.cc/login")
             except Exception as e:
-                print("BODY_ERR", repr(e)[:200], flush=True)
+                print("NOBLE_ERR", repr(e)[:300], flush=True)
             try:
-                info = sb.execute_script("""
-                (function(){
-                  var f = Array.from(document.querySelectorAll('form')).map(function(x){
-                    return {action: (x.action||'').slice(0,80), method: x.method,
-                      inputs: Array.from(x.querySelectorAll('input,button,select')).map(function(i){return i.tagName.toLowerCase()+':'+(i.type||'')+':'+(i.name||'')+(i.id?('#'+i.id):'');})};
-                  });
-                  var ts = !!document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [data-sitekey]');
-                  var ids = Array.from(document.querySelectorAll('[id]')).map(function(e){return e.id;}).filter(function(v){return /turnstile|captcha|renew|login/i.test(v);}).slice(0,15);
-                  return {forms: f, turnstile: ts, ids: ids};
-                })()
-                """)
-                print("INFO:", json.dumps(info)[:3000], flush=True)
+                check(sb, "katabump", "https://dashboard.katabump.com/auth/login")
             except Exception as e:
-                print("INFO_ERR", repr(e)[:200], flush=True)
-            try:
-                sb.save_screenshot("probe.png")
-                print("SHOT_SAVED", flush=True)
-            except Exception as e:
-                print("SHOT_ERR", repr(e)[:200], flush=True)
+                print("KATA_ERR", repr(e)[:300], flush=True)
         PY
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
         echo "PY_EXIT=$?"
-        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 60
+        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 70
 
     - name: 保存截图
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: probe-shot
-        path: probe.png
+        path: "*.png"
         if-no-files-found: ignore
         retention-days: 1
