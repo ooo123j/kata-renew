@@ -7,81 +7,93 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
     - name: 直连探测
       run: |
-        for u in https://game.noblehost.cc/login https://game.noblehost.cc/; do
-          echo "== $u"
-          curl -s -o /tmp/p.html -m 25 -w "http=%{http_code} ip=%{remote_ip}\n" \
-            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
-            -H "Accept: text/html,application/xhtml+xml" "$u" || echo "curl_failed=$?"
-          grep -o "<title>[^<]*</title>" /tmp/p.html | head -1 || true
-        done
+        curl -s -o /tmp/p.html -m 25 -w "direct http=%{http_code} ip=%{remote_ip}\n" \
+          -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+          -H "Accept: text/html,application/xhtml+xml" https://game.noblehost.cc/login || echo "curl_failed=$?"
 
-    - name: 浏览器探测
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装系统依赖和python依赖
       run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq xvfb xdotool fonts-noto-cjk > /dev/null 2>&1
-        pip install -q seleniumbase requests
-        seleniumbase install chromedriver > /dev/null 2>&1
-        echo "PY_START $(date -u +%T)"
-        cat > probe.py <<'PY'
-        import sys
-        print("PY_LOADED", flush=True)
-        from seleniumbase import SB
-        import time, json
-        print("SB_IMPORTED", flush=True)
-        with SB(uc=True, headless=False) as sb:
-            print("SB_STARTED", flush=True)
-            try:
-                sb.open("https://api.ip.sb/ip")
-                print("EXIT_IP:", (sb.get_text("body") or "").strip())
-            except Exception as e:
-                print("EXIT_IP_ERR", e)
-            print("OPENING", flush=True)
-            sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
-            print("OPENED", flush=True)
-            time.sleep(10)
-            for i in range(20):
-                t = (sb.get_title() or "").lower()
-                if "moment" not in t and "attention" not in t:
-                    break
-                time.sleep(1)
-            print("URL:", sb.get_current_url())
-            print("TITLE:", sb.get_title())
-            try:
-                print("BODY:", (sb.get_text("body") or "")[:600].replace("\n", " | "))
-            except Exception as e:
-                print("BODY_ERR", e)
-            try:
-                info = sb.execute_script("""
-                (function(){
-                  var f = Array.from(document.querySelectorAll('form')).map(function(x){
-                    return {action: (x.action||'').slice(0,80), method: x.method,
-                      inputs: Array.from(x.querySelectorAll('input,button,select')).map(function(i){return i.tagName.toLowerCase()+':'+(i.type||'')+':'+(i.name||'')+(i.id?('#'+i.id):'');})};
-                  });
-                  var ifr = Array.from(document.querySelectorAll('iframe')).map(function(i){return (i.src||'').slice(0,120);});
-                  var scripts = Array.from(document.scripts).map(function(s){return s.src;}).filter(Boolean).map(function(s){return s.split('/').slice(0,4).join('/');}).slice(0,12);
-                  var gen = Array.from(document.querySelectorAll('meta[name=generator]')).map(function(m){return m.content;});
-                  var m = document.body ? ((document.body.innerText.match(/powered by[^\\n]{0,60}/i)||[''])[0]) : '';
-                  var lnk = Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(function(l){return (l.href||'').split('/').slice(0,5).join('/');}).slice(0,6);
-                  var ts = !!document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [data-sitekey]');
-                  var hc = !!document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]');
-                  var rc = !!document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
-                  return {forms: f, iframes: ifr, scripts: scripts, generator: gen, powered: m, css: lnk, turnstile: ts, hcaptcha: hc, recaptcha: rc};
-                })()
-                """)
-                print("INFO:", json.dumps(info)[:4000])
-            except Exception as e:
-                print("INFO_ERR", e)
-            sb.save_screenshot("probe.png")
-            print("SHOT_SAVED")
-        PY
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests
+        seleniumbase install chromedriver
+
+    - name: 🚀 浏览器探测
+      run: |
         set +e
-        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
-        echo "PY_EXIT=$? $(date -u +%T)"
-        grep -vE "^\s*$" probe.out | tail -n 80
+        cat > probe.py <<'PY'
+        import sys, time, json, traceback
+        print("PY python=", sys.version.split()[0], flush=True)
+        try:
+            from seleniumbase import SB
+            import seleniumbase
+            print("SB version=", getattr(seleniumbase, "__version__", "?"), flush=True)
+            with SB(uc=True, headless=False) as sb:
+                print("SB_STARTED", flush=True)
+                try:
+                    sb.open("https://api.ip.sb/ip")
+                    print("EXIT_IP:", (sb.get_text("body") or "").strip(), flush=True)
+                except Exception as e:
+                    print("EXIT_IP_ERR", repr(e), flush=True)
+                sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
+                print("OPENED", flush=True)
+                time.sleep(12)
+                for i in range(20):
+                    t = (sb.get_title() or "").lower()
+                    if "moment" not in t and "attention" not in t:
+                        break
+                    time.sleep(1)
+                print("URL:", sb.get_current_url(), flush=True)
+                print("TITLE:", sb.get_title(), flush=True)
+                try:
+                    print("BODY:", (sb.get_text("body") or "")[:600].replace("\n", " | "), flush=True)
+                except Exception as e:
+                    print("BODY_ERR", repr(e), flush=True)
+                try:
+                    info = sb.execute_script("""
+                    (function(){
+                      var f = Array.from(document.querySelectorAll('form')).map(function(x){
+                        return {action: (x.action||'').slice(0,80), method: x.method,
+                          inputs: Array.from(x.querySelectorAll('input,button,select')).map(function(i){return i.tagName.toLowerCase()+':'+(i.type||'')+':'+(i.name||'')+(i.id?('#'+i.id):'');})};
+                      });
+                      var ifr = Array.from(document.querySelectorAll('iframe')).map(function(i){return (i.src||'').slice(0,120);});
+                      var scripts = Array.from(document.scripts).map(function(s){return s.src;}).filter(Boolean).map(function(s){return s.split('/').slice(0,4).join('/');}).slice(0,12);
+                      var gen = Array.from(document.querySelectorAll('meta[name=generator]')).map(function(m){return m.content;});
+                      var m = document.body ? ((document.body.innerText.match(/powered by[^\\n]{0,60}/i)||[''])[0]) : '';
+                      var lnk = Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(function(l){return (l.href||'').split('/').slice(0,5).join('/');}).slice(0,6);
+                      var ts = !!document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [data-sitekey]');
+                      var hc = !!document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]');
+                      var rc = !!document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
+                      return {forms: f, iframes: ifr, scripts: scripts, generator: gen, powered: m, css: lnk, turnstile: ts, hcaptcha: hc, recaptcha: rc};
+                    })()
+                    """)
+                    print("INFO:", json.dumps(info)[:4000], flush=True)
+                except Exception as e:
+                    print("INFO_ERR", repr(e), flush=True)
+                try:
+                    sb.save_screenshot("probe.png")
+                    print("SHOT_SAVED", flush=True)
+                except Exception as e:
+                    print("SHOT_ERR", repr(e), flush=True)
+        except BaseException as e:
+            print("PY_EXCEPTION", repr(e), flush=True)
+            traceback.print_exc(file=sys.stdout)
+            sys.stdout.flush()
+            raise
+        print("PY_DONE", flush=True)
+        PY
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py 2>&1 | tee probe.out
+        echo "PIPE_EXIT=$? $(date -u +%T)"
+        grep -vE "^\s*$" probe.out | grep -nE "PY |SB version|SB_STARTED|EXIT_IP|OPENED|^URL:|^TITLE:|^BODY|^INFO|SHOT|PY_EXCEPTION|PY_DONE|Error|Exception|rror:" | cut -c1-2500
 
     - name: 保存截图
       if: always()
