@@ -214,7 +214,7 @@ def _activate_window():
 #  SeleniumBase 自带的 uc_gui_click_captcha 在 GitHub 服务器上已经点不过, 改为自己按元素位置换算成屏幕坐标,
 #  用真实鼠标点击复选框左侧的小方框 (dx=29 为复选框中心)。
 _TS_BOX_JS = """
-return (function(){
+(function(){
     var e = document.querySelector('.cf-turnstile');
     if (!e) return null;
     e.scrollIntoView({block: 'center'});
@@ -231,7 +231,7 @@ def _click_turnstile_box(sb, dx: int = 29) -> bool:
     if not r:
         return False
     time.sleep(1.2)
-    r2 = sb.execute_script("return (function(){var e=document.querySelector('.cf-turnstile'); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x, y:b.y};})()")
+    r2 = sb.execute_script("(function(){var e=document.querySelector('.cf-turnstile'); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x, y:b.y};})()")
     if not r2:
         return False
     side = (r["ow"] - r["iw"]) / 2.0            # 窗口左右边框宽度
