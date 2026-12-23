@@ -1,0 +1,186 @@
+name: LunesHost Auto Login (DrissionPage)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 3 * * *'
+      timezone: 'Asia/Shanghai'
+    - cron: '35 15 * * *'
+      timezone: 'Asia/Shanghai'
+
+concurrency:
+  group: lunes-host-auto-login
+  cancel-in-progress: false
+
+jobs:
+  login:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      SERVER_ID: ${{ secrets.SERVER_ID }}
+      LOGIN_EMAIL: ${{ secrets.LUNES_EMAIL }}
+      LOGIN_PASSWORD: ${{ secrets.LUNES_PASSWORD }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      PROXY_URL: ${{ secrets.NODE_LINK }}
+      TURNSTILE_FAST_TIMEOUT_SECONDS: '5'
+      BROWSER_PATH: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+      PYTHONUTF8: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install DrissionPage==4.1.0.9
+
+      - name: Setup proxy and run login automation
+        id: login
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force runtime, artifacts/screenshots | Out-Null
+          $startTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
+          "start_time=$startTime" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $loginExit = 1
+          try {
+            if ($env:PROXY_URL) {
+              python scripts/proxy_handler.py
+              if ($LASTEXITCODE -ne 0) { throw 'Proxy configuration generation failed' }
+              $engine = (Get-Content -Raw -Encoding ascii runtime/proxy-engine.txt).Trim()
+
+              if ($engine -eq 'xray') {
+                $version = '26.5.9'
+                $archive = 'runtime/xray.zip'
+                Invoke-WebRequest -Uri "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-windows-64.zip" -OutFile $archive
+                Expand-Archive -LiteralPath $archive -DestinationPath runtime/xray -Force
+                $executable = (Resolve-Path runtime/xray/xray.exe).Path
+                & $executable run -test -config runtime/proxy-config.json
+                if ($LASTEXITCODE -ne 0) { throw 'Xray configuration check failed' }
+                $arguments = @('run', '-config', (Resolve-Path runtime/proxy-config.json).Path)
+              } else {
+                $version = '1.13.18'
+                $archive = 'runtime/sing-box.zip'
+                Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v$version/sing-box-$version-windows-amd64.zip" -OutFile $archive
+                Expand-Archive -LiteralPath $archive -DestinationPath runtime/sing-box -Force
+                $executable = (Get-ChildItem -Recurse runtime/sing-box -Filter sing-box.exe | Select-Object -First 1).FullName
+                & $executable check -c runtime/proxy-config.json
+                if ($LASTEXITCODE -ne 0) { throw 'Sing-box configuration check failed' }
+                $arguments = @('run', '-c', (Resolve-Path runtime/proxy-config.json).Path)
+              }
+
+              $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Hidden -PassThru `
+                -RedirectStandardOutput runtime/proxy.stdout.log -RedirectStandardError runtime/proxy.stderr.log
+              $process.Id | Out-File -FilePath runtime/proxy.pid -Encoding ascii
+              Start-Sleep -Seconds 3
+
+              $proxyReady = $false
+              for ($attempt = 1; $attempt -le 3; $attempt++) {
+                if ($process.HasExited) { throw "Proxy process exited with code $($process.ExitCode)" }
+                $exitIp = curl.exe --proxy http://127.0.0.1:8080 --silent --show-error --fail --max-time 15 https://api.ipify.org
+                if ($LASTEXITCODE -eq 0 -and $exitIp) {
+                  Write-Output "[Proxy] Connection succeeded; exit IP: $exitIp"
+                  $proxyReady = $true
+                  break
+                }
+                Write-Output "[Proxy] Connection attempt $attempt/3 failed"
+                Start-Sleep -Seconds 3
+              }
+              if (-not $proxyReady) {
+                Get-Content runtime/proxy.stderr.log -ErrorAction SilentlyContinue
+                throw 'Proxy exit check failed'
+              }
+              $env:PROXY_SERVER = 'http://127.0.0.1:8080'
+            } else {
+              Write-Output "[Proxy] PROXY_URL is empty; direct connection will be used"
+              Remove-Item Env:\PROXY_SERVER -ErrorAction SilentlyContinue
+            }
+
+            python scripts/login.py
+            $loginExit = $LASTEXITCODE
+          } finally {
+            $endTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
+            "end_time=$endTime" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+          exit $loginExit
+
+      - name: Read login result
+        if: always()
+        id: result
+        shell: pwsh
+        run: |
+          if (Test-Path artifacts/login-result.json) {
+            $result = Get-Content -Raw -Encoding utf8 artifacts/login-result.json | ConvertFrom-Json
+            "success=$($result.success.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "url=$($result.url)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "server_id=$($result.server_id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "error=$($result.error)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "turnstile_mode=$($result.turnstile_mode)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "turnstile_seconds=$($result.turnstile_seconds)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "success=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "error=result_missing" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Telegram notification
+        if: ${{ always() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != '' }}
+        shell: pwsh
+        run: |
+          $status = if ('${{ steps.result.outputs.success }}' -eq 'true') { '成功' } else { '失败' }
+          $message = @"
+          Lunes 自动登录
+          状态: $status
+          服务器: ${{ steps.result.outputs.server_id }}
+          CF 模式: ${{ steps.result.outputs.turnstile_mode }}
+          CF 耗时: ${{ steps.result.outputs.turnstile_seconds }} 秒
+          开始: ${{ steps.login.outputs.start_time }}
+          结束: ${{ steps.login.outputs.end_time }}
+          地址: ${{ steps.result.outputs.url }}
+          原因: ${{ steps.result.outputs.error }}
+          "@
+          Invoke-RestMethod -Method Post `
+            -Uri "https://api.telegram.org/bot$env:TELEGRAM_BOT_TOKEN/sendMessage" `
+            -Body @{ chat_id = $env:TELEGRAM_CHAT_ID; text = $message }
+
+      - name: Telegram success screenshot
+        if: ${{ always() && steps.result.outputs.success == 'true' && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != '' }}
+        shell: pwsh
+        run: |
+          $screenshot = 'artifacts/screenshots/login-success.png'
+          if (-not (Test-Path $screenshot)) {
+            throw 'Login success screenshot is missing'
+          }
+          curl.exe --silent --show-error --fail `
+            -X POST "https://api.telegram.org/bot$env:TELEGRAM_BOT_TOKEN/sendPhoto" `
+            -F "chat_id=$env:TELEGRAM_CHAT_ID" `
+            -F "photo=@$screenshot" `
+            -F "caption=Lunes 登录成功，服务器: ${{ steps.result.outputs.server_id }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
+        with:
+          name: lunes-login-artifacts
+          path: |
+            artifacts
+            runtime/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Cleanup proxy runtime
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path runtime/proxy.pid) {
+            $proxyPid = Get-Content -Raw -Encoding ascii runtime/proxy.pid
+            Stop-Process -Id $proxyPid -Force -ErrorAction SilentlyContinue
+          }
+          if (Test-Path runtime) {
+            Remove-Item -LiteralPath runtime -Recurse -Force
+          }
