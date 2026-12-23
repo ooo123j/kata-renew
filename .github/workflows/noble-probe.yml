@@ -88,22 +88,37 @@ jobs:
             pyautogui.press(" ")
             sb.driver.reconnect(1.0)
             return wait_tok(sb, 8)
-        def m_coord(sb, sel):
-            r = sb.execute_script("var e=document.querySelector(%s); if(!e) return null; e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight};" % json.dumps(sel))
-            print("  rect:", json.dumps(r), flush=True)
+        def m_coord(sb, sel, dx=29, tag=""):
             time.sleep(1.5)
-            r = sb.execute_script("var e=document.querySelector(%s); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height};" % json.dumps(sel))
+            r = sb.execute_script("var e=document.querySelector(%s); if(!e) return null; e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,sx:window.scrollX,sy:window.scrollY};" % json.dumps(sel))
+            time.sleep(1.5)
+            r2 = sb.execute_script("var e=document.querySelector(%s); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height};" % json.dumps(sel))
+            r.update(r2)
+            print("  rect:", json.dumps(r), flush=True)
             wr = sb.driver.get_window_rect()
             dpr = r.get("dpr") or 1
-            side = (r["ow"] - r["iw"]) / 2.0 if r.get("ow") else 0
-            top = (r["oh"] - r["ih"]) - side if r.get("oh") else 0
-            px = wr["x"] + side + (r["x"] + 31) * dpr
+            side = (r["ow"] - r["iw"]) / 2.0
+            top = (r["oh"] - r["ih"]) - side
+            px = wr["x"] + side + (r["x"] + dx) * dpr
             py = wr["y"] + top + (r["y"] + r["h"] / 2.0) * dpr
-            print("  M4 click at", int(px), int(py), "win", wr, flush=True)
-            pyautogui.moveTo(px - 4, py + 3, duration=0.3)
-            pyautogui.moveTo(px, py, duration=0.2)
-            pyautogui.click()
-            return wait_tok(sb, 10)
+            print("  M4 %s click at %d,%d (chrome top=%d side=%g win=%s)" % (tag, int(px), int(py), top, side, wr), flush=True)
+            try:
+                pyautogui.screenshot("before-%s.png" % (tag or "a"))
+            except Exception as e:
+                print("  shot err", repr(e)[:100], flush=True)
+            pyautogui.moveTo(px - 6, py + 4, duration=0.35)
+            pyautogui.moveTo(px - 1, py + 1, duration=0.15)
+            pyautogui.moveTo(px, py, duration=0.12)
+            time.sleep(0.15)
+            pyautogui.mouseDown()
+            time.sleep(0.08)
+            pyautogui.mouseUp()
+            time.sleep(2.5)
+            try:
+                pyautogui.screenshot("after-%s.png" % (tag or "a"))
+            except Exception:
+                pass
+            return wait_tok(sb, 12)
         def m_old(sb):
             try:
                 sb.uc_gui_click_captcha()
@@ -127,7 +142,8 @@ jobs:
             if tok(sb):
                 print("RESULT %s solved=True method=none(自动通过)" % label, flush=True)
                 return
-            for name, fn in (("M2 uc_gui_handle_captcha", m_handle), ("M3 tab+space", lambda s: m_tabspace(s, widget_sel)), ("M4 坐标点击", lambda s: m_coord(s, widget_sel)), ("M1 uc_gui_click_captcha", m_old)):
+            trials = (("M4a 坐标点击(29)", lambda s: m_coord(s, widget_sel, 29, "a")), ("M4b 坐标点击(22)", lambda s: m_coord(s, widget_sel, 22, "b")), ("M4c 坐标点击(38)", lambda s: m_coord(s, widget_sel, 38, "c")))
+            for name, fn in trials:
                 ok = fn(sb)
                 print("%s -> %s" % (name, ok), flush=True)
                 if ok:
