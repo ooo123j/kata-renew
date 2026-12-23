@@ -1,0 +1,74 @@
+name: NobleHost reachability probe (temporary)
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+    - name: 直连探测
+      run: |
+        for u in https://game.noblehost.cc/login https://game.noblehost.cc/; do
+          echo "== $u"
+          curl -s -o /tmp/p.html -m 25 -w "http=%{http_code} ip=%{remote_ip}\n" \
+            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+            -H "Accept: text/html,application/xhtml+xml" "$u" || echo "curl_failed=$?"
+          grep -o "<title>[^<]*</title>" /tmp/p.html | head -1 || true
+        done
+
+    - name: 浏览器探测
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq xvfb xdotool fonts-noto-cjk > /dev/null 2>&1
+        pip install -q seleniumbase requests
+        seleniumbase install chromedriver > /dev/null 2>&1
+        cat > probe.py <<'PY'
+        from seleniumbase import SB
+        import time, json
+        with SB(uc=True, headless=False) as sb:
+            try:
+                sb.open("https://api.ip.sb/ip")
+                print("EXIT_IP:", (sb.get_text("body") or "").strip())
+            except Exception as e:
+                print("EXIT_IP_ERR", e)
+            sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
+            time.sleep(10)
+            for i in range(20):
+                t = (sb.get_title() or "").lower()
+                if "moment" not in t and "attention" not in t:
+                    break
+                time.sleep(1)
+            print("URL:", sb.get_current_url())
+            print("TITLE:", sb.get_title())
+            try:
+                print("BODY:", (sb.get_text("body") or "")[:600].replace("\n", " | "))
+            except Exception as e:
+                print("BODY_ERR", e)
+            try:
+                info = sb.execute_script("""
+                (function(){
+                  var f = Array.from(document.querySelectorAll('form')).map(function(x){
+                    return {action: (x.action||'').slice(0,80), method: x.method,
+                      inputs: Array.from(x.querySelectorAll('input,button,select')).map(function(i){return i.tagName.toLowerCase()+':'+(i.type||'')+':'+(i.name||'')+(i.id?('#'+i.id):'');})};
+                  });
+                  var ifr = Array.from(document.querySelectorAll('iframe')).map(function(i){return (i.src||'').slice(0,120);});
+                  var scripts = Array.from(document.scripts).map(function(s){return s.src;}).filter(Boolean).map(function(s){return s.split('/').slice(0,4).join('/');}).slice(0,12);
+                  var gen = Array.from(document.querySelectorAll('meta[name=generator]')).map(function(m){return m.content;});
+                  var m = document.body ? ((document.body.innerText.match(/powered by[^\\n]{0,60}/i)||[''])[0]) : '';
+                  var lnk = Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(function(l){return (l.href||'').split('/').slice(0,5).join('/');}).slice(0,6);
+                  var ts = !!document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], [data-sitekey]');
+                  var hc = !!document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]');
+                  var rc = !!document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
+                  return {forms: f, iframes: ifr, scripts: scripts, generator: gen, powered: m, css: lnk, turnstile: ts, hcaptcha: hc, recaptcha: rc};
+                })()
+                """)
+                print("INFO:", json.dumps(info)[:4000])
+            except Exception as e:
+                print("INFO_ERR", e)
+            sb.save_screenshot("probe.png")
+            print("SHOT_SAVED")
+        PY
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 probe.py 2>&1 | grep -vE "^\s*$" | tail -45
