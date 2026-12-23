@@ -106,6 +106,7 @@ def click_widget(sb, sel, dx=28):
             % json.dumps(sel)
         )
         if not r:
+            log("  widget not found: %s" % sel)
             return False
         time.sleep(0.8)
         r2 = sb.execute_script(
@@ -113,8 +114,10 @@ def click_widget(sb, sel, dx=28):
             % json.dumps(sel)
         )
         if not r2:
+            log("  widget rect2 not found: %s" % sel)
             return False
         if pyautogui is None:
+            log("  pyautogui None")
             return False
         dpr = r.get("dpr") or 1
         side = ((r.get("ow") or 0) - (r.get("iw") or 0)) / 2.0
@@ -141,6 +144,29 @@ def page_text(sb, n=400):
         return " ".join(t.split())[:n]
     except Exception:
         return ""
+
+
+def dom_dump(sb, tag=""):
+    try:
+        info = sb.execute_script(r"""(function(){
+          var out = [];
+          var ifr = document.querySelectorAll('iframe');
+          for (var i=0;i<ifr.length;i++){var f=ifr[i]; var r=f.getBoundingClientRect();
+            out.push('IF '+i+' '+String(f.src).slice(0,110)+' @ '+Math.round(r.x)+','+Math.round(r.y)+' '+Math.round(r.width)+'x'+Math.round(r.height)+' id='+f.id+' title='+(f.title||''));}
+          var a = document.querySelectorAll('[class*=turnstile],[class*=recaptcha],.g-recaptcha');
+          for (var j=0;j<a.length;j++){var e=a[j]; var r2=e.getBoundingClientRect();
+            out.push('EL '+e.tagName+' cls='+e.className+' @ '+Math.round(r2.x)+','+Math.round(r2.y)+' '+Math.round(r2.width)+'x'+Math.round(r2.height));}
+          var t = document.querySelectorAll('[name="cf-turnstile-response"],[name="g-recaptcha-response"]');
+          for (var k=0;k<t.length;k++){out.push('TOK '+t[k].tagName+' name='+t[k].name+' len='+((t[k].value||'').length));}
+          return out.join(' || ');
+        })()""")
+        log("DOM%s: %s" % (gate_tag(tag), info))
+    except Exception as e:
+        log("dom_dump err %r" % (e,))
+
+
+def gate_tag(t):
+    return (" [" + t + "]") if t else ""
 
 
 def main():
@@ -172,6 +198,7 @@ def main():
                 break
             time.sleep(2)
         log("FORM_READY: %s" % form_ok)
+        dom_dump(sb, "loaded")
         if not form_ok:
             sb.save_screenshot("lunes-fail.png")
             detail = "登录页没有出现 (#email 找不到) | %s" % page_text(sb, 200)
@@ -183,17 +210,23 @@ def main():
         time.sleep(1)
 
         # Turnstile
-        solved = wait_token(sb, 8)
+        solved = wait_token(sb, 20)
         log("TURNSTILE auto: %s" % solved)
         if not solved:
-            for sel in (".g-recaptcha", "div[class*=turnstile]", "iframe[src*='challenges.cloudflare.com']"):
+            dom_dump(sb, "before-click")
+            sels = ("iframe[src*='challenges.cloudflare.com']", ".g-recaptcha", "div[class*=turnstile]")
+            for sel in sels:
                 for dx in (28, 22, 36):
-                    if click_widget(sb, sel, dx):
+                    r = click_widget(sb, sel, dx)
+                    log("TURNSTILE click try sel=%s dx=%d -> %s" % (sel, dx, r))
+                    if r:
                         solved = True
                         log("TURNSTILE click ok: %s dx=%d" % (sel, dx))
                         break
                 if solved:
                     break
+            if not solved:
+                dom_dump(sb, "after-click")
         if not solved:
             try:
                 sb.uc_gui_click_captcha()
