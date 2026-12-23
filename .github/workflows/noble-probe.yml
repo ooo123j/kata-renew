@@ -38,28 +38,46 @@ jobs:
         from seleniumbase import SB
         import time, json
         PROXY = "127.0.0.1:1081"
-        SOLVED_JS = """(function(){var i=document.querySelector('input[name="cf-turnstile-response"]');return !!(i&&i.value&&i.value.length>20);})()"""
+        SOLVED_JS = """(function(){var a=document.querySelectorAll('input[name="cf-turnstile-response"]');for(var k=0;k<a.length;k++){if(a[k].value&&a[k].value.length>20)return true;}return false;})()"""
         WIDGET_JS = """
         (function(){
           var w = document.querySelector('#turnstile-login, .cf-turnstile, [data-sitekey]');
-          var i = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
-          var r = i ? i.getBoundingClientRect() : null;
-          return {widget: w ? w.outerHTML.replace(/\\s+/g,' ').slice(0,300) : null,
-                  iframe: i ? {src: i.src.slice(0,90), title: i.title, w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.x), y: Math.round(r.y)} : null};
+          var r = w ? w.getBoundingClientRect() : null;
+          return {widget: w ? w.outerHTML.replace(/\\s+/g,' ').slice(0,260) : null,
+                  box: r ? {w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.x), y: Math.round(r.y)} : null};
         })()
         """
-        def check(sb, label, url):
-            print("=== %s ===" % label, flush=True)
-            sb.uc_open_with_reconnect(url, reconnect_time=6)
-            time.sleep(8)
-            print("URL:", sb.get_current_url(), flush=True)
-            print("TITLE:", sb.get_title(), flush=True)
+        def form_ready(sb, sel):
             try:
-                print("WIDGET:", json.dumps(sb.execute_script(WIDGET_JS))[:700], flush=True)
+                return bool(sb.execute_script("return !!document.querySelector(%s);" % json.dumps(sel)))
+            except Exception:
+                return False
+        def check(sb, label, url, form_sel, max_wait=100):
+            print("=== %s ===" % label, flush=True)
+            t0 = time.time()
+            reloaded = False
+            for i in range(max_wait // 4 + 1):
+                if i == 0:
+                    sb.uc_open_with_reconnect(url, reconnect_time=6)
+                else:
+                    time.sleep(4)
+                    # 长时间停在安全检查过渡页 -> 刷新一次
+                    if time.time() - t0 > 45 and not reloaded:
+                        reloaded = True
+                        print("still on transition page, reload", flush=True)
+                        sb.uc_open_with_reconnect(url, reconnect_time=4)
+                title = sb.get_title()
+                if i % 3 == 0:
+                    print("t+%ds TITLE: %s | URL: %s" % (int(time.time() - t0), title[:70], sb.get_current_url()[:70]), flush=True)
+                if form_ready(sb, form_sel):
+                    break
+            print("FORM_READY after %ds" % int(time.time() - t0), flush=True)
+            try:
+                print("WIDGET:", json.dumps(sb.execute_script(WIDGET_JS))[:500], flush=True)
             except Exception as e:
                 print("WIDGET_ERR", repr(e)[:200], flush=True)
             ok = False
-            for i in range(8):
+            for i in range(10):
                 if sb.execute_script(SOLVED_JS):
                     ok = True
                     print("SILENT_PASS after %ds" % i, flush=True)
@@ -79,29 +97,34 @@ jobs:
                         break
                 print("attempt %d solved=%s" % (attempt + 1, ok), flush=True)
             print("RESULT %s turnstile_solved=%s" % (label, ok), flush=True)
-            try:
-                print("BODY:", (sb.get_text("body") or "")[:300].replace("\n", " | "), flush=True)
-            except Exception as e:
-                print("BODY_ERR", repr(e)[:200], flush=True)
+            print("FINAL_TITLE:", sb.get_title()[:80], "| URL:", sb.get_current_url()[:80], flush=True)
             sb.save_screenshot(label + ".png")
-        with SB(uc=True, headless=False, proxy=PROXY) as sb:
+        # 1) KataBump 直连 (不走代理): 看人机验证能否通过
+        with SB(uc=True, headless=False) as sb:
             try:
                 sb.open("https://api.ip.sb/ip")
-                print("EXIT_IP:", (sb.get_text("body") or "").strip(), flush=True)
+                print("EXIT_IP direct:", (sb.get_text("body") or "").strip(), flush=True)
             except Exception as e:
                 print("EXIT_IP_ERR", repr(e)[:300], flush=True)
             try:
-                check(sb, "noblehost", "https://game.noblehost.cc/login")
+                check(sb, "katabump_direct", "https://dashboard.katabump.com/auth/login", "#login-form")
+            except Exception as e:
+                print("KATA_DIRECT_ERR", repr(e)[:300], flush=True)
+        # 2) NobleHost 经代理: 等登录表单出现后再测人机验证
+        with SB(uc=True, headless=False, proxy=PROXY) as sb:
+            try:
+                sb.open("https://api.ip.sb/ip")
+                print("EXIT_IP proxy:", (sb.get_text("body") or "").strip(), flush=True)
+            except Exception as e:
+                print("EXIT_IP_ERR", repr(e)[:300], flush=True)
+            try:
+                check(sb, "noblehost_proxy", "https://game.noblehost.cc/login", "#loginForm")
             except Exception as e:
                 print("NOBLE_ERR", repr(e)[:300], flush=True)
-            try:
-                check(sb, "katabump", "https://dashboard.katabump.com/auth/login")
-            except Exception as e:
-                print("KATA_ERR", repr(e)[:300], flush=True)
         PY
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
         echo "PY_EXIT=$?"
-        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 70
+        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 80
 
     - name: 保存截图
       if: always()
