@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LunesHost 免费服务器保活 (Betadash 面板)
+规则: 免费服务器每 15 天必须登录一次 https://betadash.lunes.host 面板, 否则会被删除。
+本脚本: 打开登录页 -> 填邮箱密码 -> 过 Cloudflare Turnstile -> 提交登录
+        -> 进入面板 (并访问服务器页面, 如果有 LUNES_SERVER_URL) -> Telegram 通知。
+
+环境变量:
+  LUNES_EMAIL        登录邮箱 (必需)
+  LUNES_PASSWORD     登录密码 (必需)
+  LUNES_SERVER_URL   服务器页面 URL (可选, 例: https://betadash.lunes.host/servers/xxxx)
+  TG_BOT_TOKEN       Telegram Bot Token (可选; 不填则不发通知, 但日志仍打印)
+  TG_CHAT_ID         Telegram Chat ID (可选)
+  COOKIES_ONLY       调试用, 忽略
+"""
+
+import os
+import sys
+import time
+import json
+import traceback
+
+import requests
+
+try:
+    import pyautogui
+except Exception:  # pragma: no cover
+    pyautogui = None
+
+from seleniumbase import SB
+
+LOGIN_URL = "https://betadash.lunes.host/login?next=/"
+DASHBOARD = "https://betadash.lunes.host/"
+
+EMAIL = (os.environ.get("LUNES_EMAIL") or "").strip()
+PASSWORD = os.environ.get("LUNES_PASSWORD") or ""
+SERVER_URL = (os.environ.get("LUNES_SERVER_URL") or "").strip()
+TG_BOT_TOKEN = (os.environ.get("TG_BOT_TOKEN") or "").strip()
+TG_CHAT_ID = (os.environ.get("TG_CHAT_ID") or "").strip()
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def tg_send(text):
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        log("TG_STATUS=skipped (未配置 Telegram)")
+        return False
+    try:
+        r = requests.post(
+            "https://api.telegram.org/bot%s/sendMessage" % TG_BOT_TOKEN,
+            data={"chat_id": TG_CHAT_ID, "text": text, "disable_web_page_preview": True},
+            timeout=30,
+        )
+        ok = False
+        try:
+            ok = bool(r.json().get("ok"))
+        except Exception:
+            ok = False
+        if ok:
+            log("📩 Telegram 通知发送成功")
+        else:
+            log("Telegram 发送失败: %s %s" % (r.status_code, (r.text or "")[:200]))
+        return ok
+    except Exception as e:
+        log("Telegram 发送异常: %r" % (e,))
+        return False
+
+
+TOKEN_JS = r"""(function(){
+  var sels = ['textarea[name="g-recaptcha-response"]','input[name="g-recaptcha-response"]',
+              'textarea[name="cf-turnstile-response"]','input[name="cf-turnstile-response"]'];
+  for (var i=0;i<sels.length;i++){
+    var e = document.querySelector(sels[i]);
+    if (e && e.value && e.value.length > 20) { return e.value; }
+  }
+  return '';
+})()"""
+
+
+def has_token(sb):
+    try:
+        return len(sb.execute_script(TOKEN_JS) or "") > 20
+    except Exception:
+        return False
+
+
+def wait_token(sb, secs):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        if has_token(sb):
+            return True
+        time.sleep(0.5)
+    return has_token(sb)
+
+
+def click_widget(sb, sel, dx=28):
+    """用真实鼠标点击 Turnstile 复选框 (Selenium 的 click 进不了跨域 iframe)"""
+    try:
+        r = sb.execute_script(
+            "(function(){var e=document.querySelector(%s); if(!e){return null;} e.scrollIntoView({block:'center'});"
+            " var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio||1,"
+            " ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight,wx:window.screenX||0,wy:window.screenY||0};})()"
+            % json.dumps(sel)
+        )
+        if not r:
+            return False
+        time.sleep(0.8)
+        r2 = sb.execute_script(
+            "(function(){var e=document.querySelector(%s); if(!e) return null; var b=e.getBoundingClientRect(); return {x:b.x,y:b.y};})()"
+            % json.dumps(sel)
+        )
+        if not r2:
+            return False
+        if pyautogui is None:
+            return False
+        dpr = r.get("dpr") or 1
+        side = ((r.get("ow") or 0) - (r.get("iw") or 0)) / 2.0
+        top = ((r.get("oh") or 0) - (r.get("ih") or 0)) - side
+        px = (r.get("wx") or 0) + side + (r2["x"] + dx) * dpr
+        py = (r.get("wy") or 0) + top + (r2["y"] + (r.get("h") or 0) / 2.0) * dpr
+        px = int(max(1, min(1918, px)))
+        py = int(max(1, min(1078, py)))
+        log("  click widget at screen %d,%d" % (px, py))
+        pyautogui.moveTo(px - 8, py + 3, duration=0.3)
+        pyautogui.moveTo(px, py, duration=0.2)
+        pyautogui.mouseDown()
+        time.sleep(0.08)
+        pyautogui.mouseUp()
+        return wait_token(sb, 10)
+    except Exception as e:
+        log("  click_widget err: %r" % (e,))
+        return False
+
+
+def page_text(sb, n=400):
+    try:
+        t = sb.get_text("body") or ""
+        return " ".join(t.split())[:n]
+    except Exception:
+        return ""
+
+
+def main():
+    if not EMAIL or not PASSWORD:
+        log("缺少 LUNES_EMAIL / LUNES_PASSWORD, 退出")
+        return 2
+
+    ok = False
+    detail = ""
+    with SB(uc=True, headless=False) as sb:
+        try:
+            sb.driver.set_window_size(1900, 1000)
+        except Exception:
+            pass
+
+        sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=6)
+        time.sleep(3)
+        log("PAGE: %s | %s" % (sb.get_current_url()[:100], sb.get_title()[:80]))
+        log("TEXT: %s" % page_text(sb, 300))
+
+        # 等登录表单
+        form_ok = False
+        for _ in range(30):
+            try:
+                form_ok = bool(sb.execute_script("return !!document.querySelector('#email')"))
+            except Exception:
+                form_ok = False
+            if form_ok:
+                break
+            time.sleep(2)
+        log("FORM_READY: %s" % form_ok)
+        if not form_ok:
+            sb.save_screenshot("lunes-fail.png")
+            detail = "登录页没有出现 (#email 找不到) | %s" % page_text(sb, 200)
+            return finish(sb, ok, detail)
+
+        # 填表
+        sb.type("#email", EMAIL)
+        sb.type("#password", PASSWORD)
+        time.sleep(1)
+
+        # Turnstile
+        solved = wait_token(sb, 8)
+        log("TURNSTILE auto: %s" % solved)
+        if not solved:
+            for sel in (".g-recaptcha", "div[class*=turnstile]", "iframe[src*='challenges.cloudflare.com']"):
+                for dx in (28, 22, 36):
+                    if click_widget(sb, sel, dx):
+                        solved = True
+                        log("TURNSTILE click ok: %s dx=%d" % (sel, dx))
+                        break
+                if solved:
+                    break
+        if not solved:
+            try:
+                sb.uc_gui_click_captcha()
+                solved = wait_token(sb, 10)
+                log("TURNSTILE uc_gui: %s" % solved)
+            except Exception as e:
+                log("uc_gui err: %r" % (e,))
+
+        sb.save_screenshot("lunes-before-submit.png")
+
+        # 提交
+        try:
+            sb.click("button.submit-btn")
+        except Exception as e:
+            log("click submit err: %r" % (e,))
+            try:
+                sb.execute_script("document.querySelector('form').submit();")
+            except Exception as e2:
+                log("form submit err: %r" % (e2,))
+
+        # 等待离开登录页
+        logged = False
+        for _ in range(30):
+            time.sleep(2)
+            try:
+                u = sb.get_current_url() or ""
+            except Exception:
+                u = ""
+            if "/login" not in u:
+                logged = True
+                break
+        log("AFTER_SUBMIT: %s | %s" % ((sb.get_current_url() or "")[:100], sb.get_title()[:80]))
+        log("TEXT: %s" % page_text(sb, 300))
+
+        if not logged:
+            sb.save_screenshot("lunes-fail.png")
+            detail = "提交后仍停留在登录页 | %s" % page_text(sb, 200)
+            return finish(sb, False, detail)
+
+        ok = True
+        detail = "已登录面板"
+
+        # 访问服务器页面 (如果有)
+        if SERVER_URL:
+            try:
+                sb.open(SERVER_URL)
+                time.sleep(4)
+                log("SERVER_PAGE: %s | %s" % ((sb.get_current_url() or "")[:100], sb.get_title()[:80]))
+                detail = "已登录并打开服务器页面"
+            except Exception as e:
+                log("server page err: %r" % (e,))
+                detail = "已登录 (打开服务器页出错)"
+        else:
+            # 没有提供服务器页, 也把仪表盘刷新一下
+            try:
+                sb.open(DASHBOARD)
+                time.sleep(3)
+            except Exception:
+                pass
+            detail = "已登录 Betadash 仪表盘"
+
+        sb.save_screenshot("lunes-ok.png")
+        return finish(sb, True, detail)
+
+
+def finish(sb, ok, detail):
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    if ok:
+        msg = "🟢 LunesHost 保活成功\n%s\n账号: %s\n时间: %s" % (detail, EMAIL, now)
+        log("TG_STATUS=keepalive_ok")
+    else:
+        msg = "🔴 LunesHost 保活失败\n%s\n账号: %s\n时间: %s" % (detail, EMAIL, now)
+        log("TG_STATUS=keepalive_failed")
+    tg_send(msg)
+    log("RESULT: %s | %s" % ("ok" if ok else "fail", detail))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:
+        log("FATAL: %r" % (e,))
+        traceback.print_exc()
+        try:
+            tg_send("🔴 LunesHost 保活脚本崩溃: %r" % (e,))
+        except Exception:
+            pass
+        sys.exit(1)
