@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 20
     env:
       SERVER_ID: ${{ secrets.SERVER_ID }}
+      LUNES_SERVER_URL: ${{ secrets.LUNES_SERVER_URL }}
       LOGIN_EMAIL: ${{ secrets.LUNES_EMAIL }}
       LOGIN_PASSWORD: ${{ secrets.LUNES_PASSWORD }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -44,6 +45,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force runtime, artifacts/screenshots | Out-Null
+          # 从 LUNES_SERVER_URL 解析面板服务器数字 ID, 用于打开具体服务器页面
+          if (-not $env:SERVER_ID -and $env:LUNES_SERVER_URL) {
+            if ($env:LUNES_SERVER_URL -match '/servers/(\d+)') { $env:SERVER_ID = $Matches[1] }
+            elseif ($env:LUNES_SERVER_URL -match '(\d+)\s*$') { $env:SERVER_ID = $Matches[1] }
+            Write-Output "[Server] SERVER_ID derived: $env:SERVER_ID"
+          } elseif ($env:SERVER_ID) {
+            Write-Output "[Server] SERVER_ID: $env:SERVER_ID"
+          } else {
+            Write-Output "[Server] SERVER_ID not set; only dashboard will be opened"
+          }
           $startTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
           "start_time=$startTime" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $loginExit = 1
