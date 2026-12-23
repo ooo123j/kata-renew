@@ -25,16 +25,23 @@ jobs:
         sudo apt-get install -y -qq xvfb xdotool fonts-noto-cjk > /dev/null 2>&1
         pip install -q seleniumbase requests
         seleniumbase install chromedriver > /dev/null 2>&1
+        echo "PY_START $(date -u +%T)"
         cat > probe.py <<'PY'
+        import sys
+        print("PY_LOADED", flush=True)
         from seleniumbase import SB
         import time, json
+        print("SB_IMPORTED", flush=True)
         with SB(uc=True, headless=False) as sb:
+            print("SB_STARTED", flush=True)
             try:
                 sb.open("https://api.ip.sb/ip")
                 print("EXIT_IP:", (sb.get_text("body") or "").strip())
             except Exception as e:
                 print("EXIT_IP_ERR", e)
+            print("OPENING", flush=True)
             sb.uc_open_with_reconnect("https://game.noblehost.cc/login", reconnect_time=4)
+            print("OPENED", flush=True)
             time.sleep(10)
             for i in range(20):
                 t = (sb.get_title() or "").lower()
@@ -71,4 +78,16 @@ jobs:
             sb.save_screenshot("probe.png")
             print("SHOT_SAVED")
         PY
-        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 probe.py 2>&1 | grep -vE "^\s*$" | tail -45
+        set +e
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
+        echo "PY_EXIT=$? $(date -u +%T)"
+        grep -vE "^\s*$" probe.out | tail -n 80
+
+    - name: 保存截图
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: probe-shot
+        path: probe.png
+        if-no-files-found: ignore
+        retention-days: 1
