@@ -20,7 +20,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-        pip install seleniumbase requests
+        pip install seleniumbase requests pyautogui
         seleniumbase install chromedriver
 
     - name: 🌉 启动本地代理桥接
@@ -37,94 +37,137 @@ jobs:
         cat > probe.py <<'PY'
         from seleniumbase import SB
         import time, json
+        import pyautogui
+        import seleniumbase
+        print("seleniumbase", seleniumbase.__version__, flush=True)
         PROXY = "127.0.0.1:1081"
         SOLVED_JS = """(function(){var a=document.querySelectorAll('input[name="cf-turnstile-response"]');for(var k=0;k<a.length;k++){if(a[k].value&&a[k].value.length>20)return true;}return false;})()"""
-        WIDGET_JS = """
-        (function(){
-          var w = document.querySelector('#turnstile-login, .cf-turnstile, [data-sitekey]');
-          var r = w ? w.getBoundingClientRect() : null;
-          return {widget: w ? w.outerHTML.replace(/\\s+/g,' ').slice(0,260) : null,
-                  box: r ? {w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.x), y: Math.round(r.y)} : null};
-        })()
-        """
-        def form_ready(sb, sel):
+        def tok(sb):
             try:
-                return bool(sb.execute_script("return !!document.querySelector(%s);" % json.dumps(sel)))
+                return bool(sb.execute_script(SOLVED_JS))
             except Exception:
                 return False
-        def check(sb, label, url, form_sel, max_wait=100):
+        def wait_tok(sb, secs):
+            t0 = time.time()
+            while time.time() - t0 < secs:
+                if tok(sb):
+                    return True
+                time.sleep(0.5)
+            return tok(sb)
+        def m_handle(sb):
+            if not hasattr(sb, "uc_gui_handle_captcha"):
+                print("  M2 uc_gui_handle_captcha 不存在", flush=True)
+                return False
+            try:
+                sb.uc_gui_handle_captcha()
+            except Exception as e:
+                print("  M2 err", repr(e)[:160], flush=True)
+                return False
+            return wait_tok(sb, 8)
+        def m_tabspace(sb, sel):
+            sb.execute_script("if(document.activeElement){document.activeElement.blur();}")
+            hit = False
+            for i in range(45):
+                pyautogui.press("\t")
+                time.sleep(0.05)
+                try:
+                    ae = sb.execute_script("var a=document.activeElement; if(!a) return ''; var h=document.querySelector(%s); return a.tagName+'|'+(a.id||'')+'|'+(a.className||'').toString().slice(0,30)+'|'+((h&&h.contains(a))?'INSIDE':'-');" % json.dumps(sel))
+                except Exception as e:
+                    print("  TAB err", repr(e)[:120], flush=True)
+                    return False
+                if i % 6 == 0 or "INSIDE" in ae:
+                    print("  tab%d: %s" % (i + 1, ae), flush=True)
+                if "INSIDE" in ae:
+                    hit = True
+                    break
+            if not hit:
+                print("  M3 焦点没有落到验证码上", flush=True)
+                return False
+            sb.driver.disconnect()
+            time.sleep(0.4)
+            pyautogui.press(" ")
+            sb.driver.reconnect(1.0)
+            return wait_tok(sb, 8)
+        def m_coord(sb, sel):
+            r = sb.execute_script("var e=document.querySelector(%s); if(!e) return null; e.scrollIntoView({block:'center'}); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height,dpr:window.devicePixelRatio,ow:window.outerWidth,iw:window.innerWidth,oh:window.outerHeight,ih:window.innerHeight};" % json.dumps(sel))
+            print("  rect:", json.dumps(r), flush=True)
+            time.sleep(1.5)
+            r = sb.execute_script("var e=document.querySelector(%s); var b=e.getBoundingClientRect(); return {x:b.x,y:b.y,w:b.width,h:b.height};" % json.dumps(sel))
+            wr = sb.driver.get_window_rect()
+            dpr = r.get("dpr") or 1
+            side = (r["ow"] - r["iw"]) / 2.0 if r.get("ow") else 0
+            top = (r["oh"] - r["ih"]) - side if r.get("oh") else 0
+            px = wr["x"] + side + (r["x"] + 31) * dpr
+            py = wr["y"] + top + (r["y"] + r["h"] / 2.0) * dpr
+            print("  M4 click at", int(px), int(py), "win", wr, flush=True)
+            pyautogui.moveTo(px - 4, py + 3, duration=0.3)
+            pyautogui.moveTo(px, py, duration=0.2)
+            pyautogui.click()
+            return wait_tok(sb, 10)
+        def m_old(sb):
+            try:
+                sb.uc_gui_click_captcha()
+            except Exception as e:
+                print("  M1 err", repr(e)[:160], flush=True)
+            return wait_tok(sb, 8)
+        def check(sb, label, url, form_sel, widget_sel):
             print("=== %s ===" % label, flush=True)
             t0 = time.time()
-            reloaded = False
-            for i in range(max_wait // 4 + 1):
-                if i == 0:
-                    sb.uc_open_with_reconnect(url, reconnect_time=6)
-                else:
-                    time.sleep(4)
-                    # 长时间停在安全检查过渡页 -> 刷新一次
-                    if time.time() - t0 > 45 and not reloaded:
-                        reloaded = True
-                        print("still on transition page, reload", flush=True)
-                        sb.uc_open_with_reconnect(url, reconnect_time=4)
-                title = sb.get_title()
-                if i % 3 == 0:
-                    print("t+%ds TITLE: %s | URL: %s" % (int(time.time() - t0), title[:70], sb.get_current_url()[:70]), flush=True)
-                if form_ready(sb, form_sel):
-                    break
-            print("FORM_READY after %ds" % int(time.time() - t0), flush=True)
-            try:
-                print("WIDGET:", json.dumps(sb.execute_script(WIDGET_JS))[:500], flush=True)
-            except Exception as e:
-                print("WIDGET_ERR", repr(e)[:200], flush=True)
-            ok = False
-            for i in range(10):
-                if sb.execute_script(SOLVED_JS):
-                    ok = True
-                    print("SILENT_PASS after %ds" % i, flush=True)
-                    break
-                time.sleep(1)
-            for attempt in range(6):
-                if ok:
-                    break
+            sb.uc_open_with_reconnect(url, reconnect_time=6)
+            for i in range(30):
                 try:
-                    sb.uc_gui_click_captcha()
-                except Exception as e:
-                    print("click_err", repr(e)[:200], flush=True)
-                for _ in range(16):
-                    time.sleep(0.5)
-                    if sb.execute_script(SOLVED_JS):
-                        ok = True
-                        break
-                print("attempt %d solved=%s" % (attempt + 1, ok), flush=True)
-            print("RESULT %s turnstile_solved=%s" % (label, ok), flush=True)
-            print("FINAL_TITLE:", sb.get_title()[:80], "| URL:", sb.get_current_url()[:80], flush=True)
+                    ready = bool(sb.execute_script("return !!document.querySelector(%s);" % json.dumps(form_sel)))
+                except Exception:
+                    ready = False
+                if ready:
+                    break
+                time.sleep(3)
+            print("FORM_READY after %ds | title: %s" % (int(time.time() - t0), sb.get_title()[:60]), flush=True)
+            time.sleep(4)
+            if tok(sb):
+                print("RESULT %s solved=True method=none(自动通过)" % label, flush=True)
+                return
+            for name, fn in (("M2 uc_gui_handle_captcha", m_handle), ("M3 tab+space", lambda s: m_tabspace(s, widget_sel)), ("M4 坐标点击", lambda s: m_coord(s, widget_sel)), ("M1 uc_gui_click_captcha", m_old)):
+                ok = fn(sb)
+                print("%s -> %s" % (name, ok), flush=True)
+                if ok:
+                    print("RESULT %s solved=True method=%s" % (label, name), flush=True)
+                    sb.save_screenshot(label + ".png")
+                    return
+            print("RESULT %s solved=False" % label, flush=True)
             sb.save_screenshot(label + ".png")
-        # 1) KataBump 直连 (不走代理): 看人机验证能否通过
         with SB(uc=True, headless=False) as sb:
+            try:
+                sb.driver.set_window_size(1900, 1000)
+            except Exception:
+                pass
             try:
                 sb.open("https://api.ip.sb/ip")
                 print("EXIT_IP direct:", (sb.get_text("body") or "").strip(), flush=True)
             except Exception as e:
                 print("EXIT_IP_ERR", repr(e)[:300], flush=True)
             try:
-                check(sb, "katabump_direct", "https://dashboard.katabump.com/auth/login", "#login-form")
+                check(sb, "katabump_direct", "https://dashboard.katabump.com/auth/login", "#login-form", ".cf-turnstile")
             except Exception as e:
                 print("KATA_DIRECT_ERR", repr(e)[:300], flush=True)
-        # 2) NobleHost 经代理: 等登录表单出现后再测人机验证
         with SB(uc=True, headless=False, proxy=PROXY) as sb:
+            try:
+                sb.driver.set_window_size(1900, 1000)
+            except Exception:
+                pass
             try:
                 sb.open("https://api.ip.sb/ip")
                 print("EXIT_IP proxy:", (sb.get_text("body") or "").strip(), flush=True)
             except Exception as e:
                 print("EXIT_IP_ERR", repr(e)[:300], flush=True)
             try:
-                check(sb, "noblehost_proxy", "https://game.noblehost.cc/login", "#loginForm")
+                check(sb, "noblehost_proxy", "https://game.noblehost.cc/login", "#loginForm", "#turnstile-login")
             except Exception as e:
                 print("NOBLE_ERR", repr(e)[:300], flush=True)
         PY
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u probe.py > probe.out 2>&1
         echo "PY_EXIT=$?"
-        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 80
+        grep -vE "^\s*$|DEPRECATION" probe.out | tail -n 90
 
     - name: 保存截图
       if: always()
