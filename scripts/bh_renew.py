@@ -86,9 +86,11 @@ def find_token(html):
 
 
 def parse_form_fields(html):
-    """把 <form> 里所有 <input>/<textarea> 收成 dict（用于 OAuth 授权同意页）。"""
+    """把 OAuth 授权同意页 <form action="/login/oauth/authorize"> 里所有 input 收成 dict。"""
+    m = re.search(r'<form[^>]+action="/login/oauth/authorize"[^>]*>(.*?)</form>', html, re.S)
+    scope = m.group(1) if m else html
     fields = {}
-    for im in re.finditer(r"<input\b[^>]*>", html):
+    for im in re.finditer(r"<input\b[^>]*>", scope):
         tag = im.group(0)
         nm = re.search(r'name="([^"]+)"', tag)
         if not nm:
