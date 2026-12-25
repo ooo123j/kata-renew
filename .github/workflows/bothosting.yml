@@ -1,0 +1,118 @@
+name: Bot-Hosting Auto Renew
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '1 = ignore renewal window (test only; expects RENEW_TOO_EARLY)'
+        default: '0'
+  schedule:
+    # 每 6 小时检查一次：UTC 00:17 / 06:17 / 12:17 / 18:17 = 北京 08:17 / 14:17 / 20:17 / 02:17
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bot-hosting-auto-renew
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_LOGIN: ${{ secrets.GH_LOGIN }}
+      GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
+      GH_TOTP: ${{ secrets.GH_TOTP }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      PROXY_URL: ${{ secrets.NODE_LINK }}
+      FORCE: ${{ inputs.force || '0' }}
+      PYTHONUTF8: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          pip install "requests[socks]" seleniumbase
+          seleniumbase install chromedriver
+
+      - name: Setup proxy and run bot-hosting renew
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force runtime | Out-Null
+          if ($env:PROXY_URL) {
+            python scripts/proxy_handler.py
+            if ($LASTEXITCODE -ne 0) { throw 'Proxy configuration generation failed' }
+            $engine = (Get-Content -Raw -Encoding ascii runtime/proxy-engine.txt).Trim()
+
+            if ($engine -eq 'xray') {
+              $version = '26.5.9'
+              $archive = 'runtime/xray.zip'
+              Invoke-WebRequest -Uri "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-windows-64.zip" -OutFile $archive
+              Expand-Archive -LiteralPath $archive -DestinationPath runtime/xray -Force
+              $executable = (Resolve-Path runtime/xray/xray.exe).Path
+              & $executable run -test -config runtime/proxy-config.json
+              if ($LASTEXITCODE -ne 0) { throw 'Xray configuration check failed' }
+              $arguments = @('run', '-config', (Resolve-Path runtime/proxy-config.json).Path)
+            } else {
+              $version = '1.13.18'
+              $archive = 'runtime/sing-box.zip'
+              Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v$version/sing-box-$version-windows-amd64.zip" -OutFile $archive
+              Expand-Archive -LiteralPath $archive -DestinationPath runtime/sing-box -Force
+              $executable = (Get-ChildItem -Recurse runtime/sing-box -Filter sing-box.exe | Select-Object -First 1).FullName
+              & $executable check -c runtime/proxy-config.json
+              if ($LASTEXITCODE -ne 0) { throw 'Sing-box configuration check failed' }
+              $arguments = @('run', '-c', (Resolve-Path runtime/proxy-config.json).Path)
+            }
+
+            $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Hidden -PassThru `
+              -RedirectStandardOutput runtime/proxy.stdout.log -RedirectStandardError runtime/proxy.stderr.log
+            $process.Id | Out-File -FilePath runtime/proxy.pid -Encoding ascii
+            Start-Sleep -Seconds 3
+
+            $proxyReady = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              if ($process.HasExited) { throw "Proxy process exited with code $($process.ExitCode)" }
+              $exitIp = curl.exe --proxy http://127.0.0.1:8080 --silent --show-error --fail --max-time 15 https://api.ipify.org
+              if ($LASTEXITCODE -eq 0 -and $exitIp) {
+                Write-Output "[Proxy] Connection succeeded; exit IP: $exitIp"
+                $proxyReady = $true
+                break
+              }
+              Write-Output "[Proxy] Connection attempt $attempt/3 failed"
+              Start-Sleep -Seconds 3
+            }
+            if (-not $proxyReady) {
+              Get-Content runtime/proxy.stderr.log -ErrorAction SilentlyContinue
+              throw 'Proxy exit check failed'
+            }
+            $env:PROXY = 'http://127.0.0.1:8080'
+          } else {
+            Write-Output "[Proxy] PROXY_URL is empty; direct connection will be used"
+            Remove-Item Env:\PROXY -ErrorAction SilentlyContinue
+          }
+
+          python scripts/bh_renew.py
+          exit $LASTEXITCODE
+
+      - name: Cleanup proxy runtime
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path runtime/proxy.pid) {
+            $proxyPid = Get-Content -Raw -Encoding ascii runtime/proxy.pid
+            Stop-Process -Id $proxyPid -Force -ErrorAction SilentlyContinue
+          }
+          if (Test-Path runtime) {
+            Remove-Item -LiteralPath runtime -Recurse -Force
+          }
