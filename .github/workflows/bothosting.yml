@@ -27,7 +27,6 @@ jobs:
       GH_TOTP: ${{ secrets.GH_TOTP }}
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-      PROXY_URL: ${{ secrets.NODE_LINK }}
       FORCE: ${{ inputs.force || '0' }}
       PYTHONUTF8: '1'
 
@@ -46,72 +45,50 @@ jobs:
           pip install "requests[socks]" seleniumbase
           seleniumbase install chromedriver
 
-      - name: Setup proxy and run bot-hosting renew
+      - name: Start proxy bridge and run bot-hosting renew
         shell: pwsh
+        env:
+          BRIDGE_UPSTREAM_RAW: ${{ secrets.HTTPS_PROXY_URL }}
         run: |
           New-Item -ItemType Directory -Force runtime | Out-Null
-          if ($env:PROXY_URL) {
-            python scripts/proxy_handler.py
-            if ($LASTEXITCODE -ne 0) { throw 'Proxy configuration generation failed' }
-            $engine = (Get-Content -Raw -Encoding ascii runtime/proxy-engine.txt).Trim()
-
-            if ($engine -eq 'xray') {
-              $version = '26.5.9'
-              $archive = 'runtime/xray.zip'
-              Invoke-WebRequest -Uri "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-windows-64.zip" -OutFile $archive
-              Expand-Archive -LiteralPath $archive -DestinationPath runtime/xray -Force
-              $executable = (Resolve-Path runtime/xray/xray.exe).Path
-              & $executable run -test -config runtime/proxy-config.json
-              if ($LASTEXITCODE -ne 0) { throw 'Xray configuration check failed' }
-              $arguments = @('run', '-config', (Resolve-Path runtime/proxy-config.json).Path)
+          $raw = $env:BRIDGE_UPSTREAM_RAW
+          if ($raw -and $raw.Trim()) {
+            $u = $raw.Trim()
+            if ($u -notmatch '://') { $u = 'https://' + $u }
+            $at = $u.LastIndexOf('@')
+            if ($at -ge 0) {
+              $auth = $u.Substring(0, $at + 1)
             } else {
-              $version = '1.13.18'
-              $archive = 'runtime/sing-box.zip'
-              Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v$version/sing-box-$version-windows-amd64.zip" -OutFile $archive
-              Expand-Archive -LiteralPath $archive -DestinationPath runtime/sing-box -Force
-              $executable = (Get-ChildItem -Recurse runtime/sing-box -Filter sing-box.exe | Select-Object -First 1).FullName
-              & $executable check -c runtime/proxy-config.json
-              if ($LASTEXITCODE -ne 0) { throw 'Sing-box configuration check failed' }
-              $arguments = @('run', '-c', (Resolve-Path runtime/proxy-config.json).Path)
+              $auth = ''
             }
-
-            $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Hidden -PassThru `
-              -RedirectStandardOutput runtime/proxy.stdout.log -RedirectStandardError runtime/proxy.stderr.log
-            $process.Id | Out-File -FilePath runtime/proxy.pid -Encoding ascii
-            Start-Sleep -Seconds 3
-
-            $proxyReady = $false
-            for ($attempt = 1; $attempt -le 3; $attempt++) {
-              if ($process.HasExited) { throw "Proxy process exited with code $($process.ExitCode)" }
-              $exitIp = curl.exe --proxy http://127.0.0.1:8080 --silent --show-error --fail --max-time 15 https://api.ipify.org
-              if ($LASTEXITCODE -eq 0 -and $exitIp) {
-                Write-Output "[Proxy] Connection succeeded; exit IP: $exitIp"
-                $proxyReady = $true
-                break
-              }
-              Write-Output "[Proxy] Connection attempt $attempt/3 failed"
-              Start-Sleep -Seconds 3
+            # 与 KataBump 相同的可用出口（HTTPS 代理，账号密码沿用 Secret，只换主机端口）
+            $env:BRIDGE_UPSTREAM = $auth + 'tubo.datipy.us.ci:8997'
+            $bridge = Start-Process python -ArgumentList 'local_bridge.py' -WindowStyle Hidden -PassThru `
+              -RedirectStandardOutput runtime/bridge.stdout.log -RedirectStandardError runtime/bridge.stderr.log
+            $bridge.Id | Out-File -FilePath runtime/bridge.pid -Encoding ascii
+            Start-Sleep -Seconds 2
+            $exitIp = curl.exe --proxy http://127.0.0.1:1081 --silent --show-error --fail --max-time 20 https://api.ipify.org
+            if ($LASTEXITCODE -eq 0 -and $exitIp) {
+              Write-Output "[Proxy] bridge ready, exit IP: $exitIp"
+              $env:PROXY = 'http://127.0.0.1:1081'
+            } else {
+              Write-Output "[Proxy] bridge check failed, continue direct"
+              Get-Content runtime/bridge.stderr.log -ErrorAction SilentlyContinue
             }
-            if (-not $proxyReady) {
-              Get-Content runtime/proxy.stderr.log -ErrorAction SilentlyContinue
-              throw 'Proxy exit check failed'
-            }
-            $env:PROXY = 'http://127.0.0.1:8080'
           } else {
-            Write-Output "[Proxy] PROXY_URL is empty; direct connection will be used"
-            Remove-Item Env:\PROXY -ErrorAction SilentlyContinue
+            Write-Output "[Proxy] HTTPS_PROXY_URL is empty; direct connection will be used"
           }
 
           python scripts/bh_renew.py
           exit $LASTEXITCODE
 
-      - name: Cleanup proxy runtime
+      - name: Cleanup runtime
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path runtime/proxy.pid) {
-            $proxyPid = Get-Content -Raw -Encoding ascii runtime/proxy.pid
-            Stop-Process -Id $proxyPid -Force -ErrorAction SilentlyContinue
+          if (Test-Path runtime/bridge.pid) {
+            $bridgePid = Get-Content -Raw -Encoding ascii runtime/bridge.pid
+            Stop-Process -Id $bridgePid -Force -ErrorAction SilentlyContinue
           }
           if (Test-Path runtime) {
             Remove-Item -LiteralPath runtime -Recurse -Force
