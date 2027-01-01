@@ -1,0 +1,69 @@
+name: Kata Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        acct: [1, 2]
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests pyautogui pillow
+        seleniumbase install chromedriver
+
+    - name: 🌉 启动本地代理桥接
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        export BRIDGE_UPSTREAM="$(BRIDGE_UPSTREAM="$BRIDGE_UPSTREAM" python3 -c 'import os,re;u=os.environ["BRIDGE_UPSTREAM"].strip();u=u if "://" in u else "https://"+u;h,s,t=u.rpartition("@");print(h+s+re.sub(r"^[^:/]+(:[0-9]+)?/?$","tubo.datipy.us.ci:8997",t))')"
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 1
+        cat bridge.log || true
+
+    - name: 🔍 探查 Dashboard
+      env:
+        ACCT: ${{ matrix.acct }}
+        K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
+        K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
+        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+      run: |
+        cat > probe_tmp.py <<'PYEOF'
+        import os, time
+        from seleniumbase import SB
+        import app as ka
+
+        acct = os.environ.get("ACCT", "1")
+        ka.EMAIL = os.environ.get("K1_EMAIL" if acct == "1" else "K2_EMAIL", "")
+        ka.PASSWORD = os.environ.get("K1_PASSWORD" if acct == "1" else "K2_PASSWORD", "")
+        em = ka.EMAIL
+        print("ACCT", acct, "EMAIL_MASK", (em[:2] + "***" + em[em.find("@"):]) if "@" in em else "(empty)")
+        with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
+            ok = ka.login(sb)
+            print("LOGIN_OK", ok)
+            if ok:
+                time.sleep(3)
+                print("URL", sb.get_current_url())
+                print("TITLE", sb.get_title())
+                print("TEXT_START")
+                print(sb.get_text("body")[:3000])
+                print("TEXT_END")
+                links = sb.execute_script("return Array.from(document.querySelectorAll('a')).map(a=>[(a.innerText||'').trim().slice(0,40), a.getAttribute('href')]).filter(x=>x[1])")
+                for t, h in (links or []):
+                    print("LINK:", t, "->", h)
+        PYEOF
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 probe_tmp.py 2>&1 | tee probe.log
