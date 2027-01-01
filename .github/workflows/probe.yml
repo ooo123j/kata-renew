@@ -30,31 +30,27 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔬 登录诊断
-      env:
-        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
-        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+    - name: 🔬 登录诊断2
       run: |
         set -o pipefail
         cat > op_tmp.py <<'PYEOF'
-        import os, time
+        import os, time, re
         from seleniumbase import SB
-        import app as ka
-
-        ka.EMAIL = os.environ.get("K2_EMAIL", "")
-        ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
-
+        
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
-            ok = ka.login(sb)
-            print("LOGIN_OK", ok)
-            print("URL", sb.get_current_url())
+            sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
+            for t in range(4):
+                time.sleep(4)
+                print("T", t, "URL", sb.get_current_url())
+                print("TURNSTILE_TYPE", sb.execute_script("return typeof window.turnstile"))
+                print("HAS_DIV", sb.execute_script("return !!document.querySelector('.cf-turnstile')"))
+                print("RESP_INPUT", sb.execute_script('return !!document.querySelector("input[name=cf-turnstile-response]")'))
+                print("IFRAME_CNT", sb.execute_script("return document.querySelectorAll('iframe').length"))
+                res = sb.execute_script("return JSON.stringify(performance.getEntriesByType('resource').filter(function(r){return /cloudflare|turnstile|challenge/.test(r.name);}).map(function(r){return [r.name.slice(0,110), r.transferSize||0, r.duration|0];}))")
+                print("RES", str(res)[:1500])
             src = sb.get_page_source() or ""
             low = src.lower()
-            print("SRC_LEN", len(src), "turnstile_cnt", low.count("turnstile"), "cf_cnt", low.count("challenges.cloudflare"), "captcha_cnt", low.count("captcha"))
-            idx = low.find("turnstile")
-            print("SRC_SNIP", src[max(0, idx - 300):idx + 500].replace("\n", " ")[:800])
-            print("IFRAMES", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('iframe')).map(function(f){return [f.id,f.className,(f.src||'').slice(0,120)];}))"))
-            print("ALERTS", sb.execute_script("return Array.from(document.querySelectorAll('.alert,[role=alert],.invalid-feedback')).map(function(a){return (a.innerText||'').trim().slice(0,200);}).join(' || ')"))
-            print("BODY", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,700);})()"))
+            for m in re.finditer("turnstile", low):
+                print("OCC", src[max(0, m.start()-140):m.start()+180].replace("\n", " "))
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
