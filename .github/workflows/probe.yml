@@ -30,13 +30,13 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔎 检查账号2服务器状态
+    - name: 🔎 检查账号2服务器文件
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
       run: |
         cat > op_tmp.py <<'PYEOF'
-        import os, time, json
+        import os, time, json, hashlib
         from seleniumbase import SB
         import app as ka
 
@@ -77,8 +77,8 @@ jobs:
             return False
 
 
-        def sget(sb, url, n=400):
-            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
+        def sget(sb, url, n=100000):
+            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'@@@'+(x.responseText||'');}catch(e){return 'ERR '+e;}})()" % json.dumps(url)
             try:
                 return sb.execute_script(js) or ""
             except Exception as e:
@@ -98,16 +98,11 @@ jobs:
                 time.sleep(8)
             if not ok:
                 raise SystemExit(1)
-            body = sb.execute_script("return document.body.innerText") or ""
-            print("DASH_BODY", body.replace("\n", " | ")[:1500], flush=True)
             sb.open(DASH + "/servers/edit?id=442267")
             time.sleep(2.5)
-            txt = sb.execute_script("return document.body.innerText") or ""
-            print("EDIT_BODY", txt.replace("\n", " | ")[:2000], flush=True)
             vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
             ident = vals[1] if len(vals) > 1 else ""
             pw = vals[2] if len(vals) > 2 else ""
-            print("IDENT", ident, "PW_LEN", len(pw), flush=True)
             sb.open(BASE + "/auth/login")
             time.sleep(2.5)
             ka.js_fill_input(sb, 'input[name="username"]', ident)
@@ -115,8 +110,28 @@ jobs:
             sb.click('button[type="submit"]')
             time.sleep(6)
             print("CP_URL", sb.get_current_url(), flush=True)
-            print("CP_BODY", (sb.execute_script("return document.body.innerText") or "").replace("\n", " | ")[:800], flush=True)
-            print("RES", sget(sb, BASE + "/api/client/servers/" + SHORT + "/resources", 500), flush=True)
+
+            res = sget(sb, BASE + "/api/client/servers/" + SHORT + "/resources")
+            st, _, body = res.partition("@@@")
+            print("RES_STATUS", st, body[:400], flush=True)
+
+            fl = sget(sb, BASE + "/api/client/servers/" + SHORT + "/files/list?directory=%2F")
+            st, _, body = fl.partition("@@@")
+            print("FILES_STATUS", st, flush=True)
+            try:
+                j = json.loads(body)
+                print("FILES_NAMES", [d["attributes"]["name"] for d in j.get("data", [])], flush=True)
+            except Exception as e:
+                print("FILES_PARSE_EXC", str(e)[:100], body[:500], flush=True)
+
+            ct = sget(sb, BASE + "/api/client/servers/" + SHORT + "/files/contents?file=%2Findex.js")
+            st, _, body = ct.partition("@@@")
+            print("INDEX_STATUS", st, "LEN", len(body), "SHA", hashlib.sha256(body.encode("utf-8")).hexdigest()[:16], flush=True)
+            print("INDEX_HEAD", body[:400].replace("\n", " | ")[:400], flush=True)
+            print("HAS_SOCKS", ("SOCKS" in body), "HAS_HTTPS", ("https" in body.lower()), flush=True)
+            cf = sget(sb, BASE + "/api/client/servers/" + SHORT + "/files/contents?file=%2Fconfig.json")
+            st2, _, body2 = cf.partition("@@@")
+            print("CONFIG_STATUS", st2, "LEN", len(body2), body2[:300].replace("\n", " "), flush=True)
         PYEOF
         (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
