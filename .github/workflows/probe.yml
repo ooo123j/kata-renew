@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🌐 DNS结构+面板API
+    - name: 🌐 DNS结构+面板API v2
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -75,15 +75,12 @@ jobs:
             return False
         
         
-        FETCH_JS = "var cb=arguments[arguments.length-1]; fetch(arguments[0],{credentials:'include',headers:{'Accept':'application/json','X-Requested-With':'XMLHttpRequest'}}).then(function(r){return r.text().then(function(t){cb(JSON.stringify({s:r.status,t:t}));});}).catch(function(e){cb(JSON.stringify({err:String(e)}));});"
-        
-        
-        def cpfetch(sb, path):
+        def sget(sb, url, n=2000):
+            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
             try:
-                r = sb.execute_async_script(FETCH_JS, path)
-                return json.loads(r or '{}')
+                return sb.execute_script(js) or ""
             except Exception as e:
-                return {"exc": str(e)[:200]}
+                return "EXC " + str(e)[:200]
         
         
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
@@ -100,20 +97,19 @@ jobs:
             if not ok:
                 raise SystemExit(1)
         
-            # ---------- A. DNS 页面结构 ----------
             sb.open("https://dashboard.katabump.com/domains/manage?id=153730")
             time.sleep(3)
-            try:
-                dnsinfo = sb.execute_script("return JSON.stringify({forms:Array.from(document.querySelectorAll('form')).map(function(f){return {action:f.getAttribute('action'),id:f.id,cls:f.className,html:f.outerHTML.slice(0,700)};}),rows:Array.from(document.querySelectorAll('tr')).map(function(tr){return tr.innerText.replace(/\\s+/g,' ').slice(0,140);}),btns:Array.from(document.querySelectorAll('button,a.btn,a[onclick],button[onclick]')).map(function(b){return {t:(b.innerText||'').trim().slice(0,30),onclick:b.getAttribute('onclick'),href:b.getAttribute('href'),id:b.id,cls:b.className};}).slice(0,50)})")
-            except Exception as e:
-                dnsinfo = "ERR " + str(e)[:200]
-            print("=====DNSINFO=====", flush=True)
-            print(dnsinfo[:6000], flush=True)
+            raw = sget(sb, "https://dashboard.katabump.com/domains/manage?id=153730", 200000)
+            print("RAW_LEN", len(raw), flush=True)
+            body = raw.split("|", 1)[1] if "|" in raw else raw
+            i = body.find("51.68.234.157")
+            print("=====DNS_RAW_AROUND=====", flush=True)
+            print(body[max(0, i - 1800): i + 1800] if i >= 0 else "NOT FOUND", flush=True)
+            j = body.find("37.114.41.97")
+            print("=====DNS_RAW_AROUND_2=====", flush=True)
+            print(body[max(0, j - 900): j + 900] if j >= 0 else "NOT FOUND", flush=True)
         
-            # ---------- B. 控制面板 API ----------
-            sb.open("https://control.katabump.com/auth/login")
-            time.sleep(2)
-            # 已在 dashboard 登录，但 control 仍需登录；用 go-server 的值
+            # ---------------- 控制面板 ----------------
             sb.open("https://dashboard.katabump.com/servers/edit?id=442267")
             time.sleep(2.5)
             vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
@@ -127,12 +123,16 @@ jobs:
             time.sleep(6)
             print("CP LOGIN URL", sb.get_current_url(), flush=True)
         
+            csrf = sb.execute_script('var m=document.querySelector(\'meta[name="csrf-token"]\'); return m?m.getAttribute("content"):"";')
+            print("CSRF_META", (csrf or "")[:20], flush=True)
+        
             for path in ["/api/client/servers/13ad53d9",
+                         "/api/client/servers/13ad53d9?include=allocations",
                          "/api/client/servers/13ad53d9/files/list?directory=%2F",
                          "/api/client/servers/13ad53d9/startup"]:
-                r = cpfetch(sb, path)
-                print("=====API=====", path, "status", r.get("s"), "err", r.get("err"), flush=True)
-                print((r.get("t") or "")[:2500], flush=True)
+                r = sget(sb, "https://control.katabump.com" + path, 1400)
+                print("=====API=====", path, flush=True)
+                print(r[:1500], flush=True)
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
