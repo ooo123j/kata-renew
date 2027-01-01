@@ -6,11 +6,6 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        acct: [1, 2]
     steps:
     - uses: actions/checkout@v6
 
@@ -35,24 +30,29 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔍 探查 Dashboard
+    - name: 🔍 查看页面结构
       env:
-        ACCT: ${{ matrix.acct }}
-        K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
-        K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
-        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
-        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+        KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
+        KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
       run: |
         cat > probe_tmp.py <<'PYEOF'
         import os, time
         from seleniumbase import SB
         import app as ka
 
-        acct = os.environ.get("ACCT", "1")
-        ka.EMAIL = os.environ.get("K1_EMAIL" if acct == "1" else "K2_EMAIL", "")
-        ka.PASSWORD = os.environ.get("K1_PASSWORD" if acct == "1" else "K2_PASSWORD", "")
-        em = ka.EMAIL
-        print("ACCT", acct, "EMAIL_MASK", (em[:2] + "***" + em[em.find("@"):]) if "@" in em else "(empty)")
+        JS_DUMP = """
+        (function(){
+          var c = document.body.cloneNode(true);
+          c.querySelectorAll('style,script,noscript').forEach(function(e){e.remove();});
+          var txt = (c.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\n{2,}/g, '\\n').trim();
+          var links = Array.from(document.querySelectorAll('a')).map(a => [(a.innerText||'').trim().slice(0,50), a.getAttribute('href'), a.getAttribute('onclick')||'', a.getAttribute('data-bs-toggle')||'', a.getAttribute('data-bs-target')||'', a.getAttribute('data-confirm')||'']);
+          var buttons = Array.from(document.querySelectorAll('button, input[type=submit], input[type=button]')).map(b => [(b.innerText||b.value||'').trim().slice(0,50), b.getAttribute('type')||'', b.getAttribute('data-bs-toggle')||'', b.getAttribute('data-bs-target')||'', b.getAttribute('onclick')||'', b.getAttribute('formaction')||'', b.disabled?'disabled':'']);
+          var forms = Array.from(document.querySelectorAll('form')).map(f => [f.getAttribute('action')||'', f.getAttribute('method')||'', Array.from(f.querySelectorAll('input,select,textarea')).map(i => [i.tagName, i.getAttribute('type')||'', i.getAttribute('name')||'', i.getAttribute('value')||'', (i.innerText||'').slice(0,80)]).slice(0, 30)]);
+          var modals = Array.from(document.querySelectorAll('.modal')).map(m => [m.id||'', (m.innerText||'').replace(/\\s+/g,' ').slice(0, 600)]);
+          return JSON.stringify({url: location.href, txt: txt.slice(0, 4000), links: links.slice(0, 80), buttons: buttons.slice(0, 60), forms: forms.slice(0, 10), modals: modals.slice(0, 10)});
+        })()
+        """
+
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             try:
                 sb.open("https://api.ip.sb/ip")
@@ -60,20 +60,14 @@ jobs:
             except Exception as e:
                 print("ip err", e)
             ok = ka.login(sb)
-            if not ok:
-                time.sleep(5)
-                print("RETRY LOGIN ...")
-                ok = ka.login(sb)
             print("LOGIN_OK", ok)
-            if ok:
+            if not ok:
+                raise SystemExit(1)
+            for url in ["https://dashboard.katabump.com/servers/edit?id=396536", "https://dashboard.katabump.com/servers/create"]:
+                sb.open(url)
                 time.sleep(3)
-                print("URL", sb.get_current_url())
-                print("TITLE", sb.get_title())
-                print("TEXT_START")
-                print(sb.get_text("body")[:3000])
-                print("TEXT_END")
-                links = sb.execute_script("return Array.from(document.querySelectorAll('a')).map(a=>[(a.innerText||'').trim().slice(0,40), a.getAttribute('href')]).filter(x=>x[1])")
-                for t, h in (links or []):
-                    print("LINK:", t, "->", h)
+                print("==== PAGE", url)
+                print(sb.execute_script(JS_DUMP))
+                print("==== END", url)
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 probe_tmp.py 2>&1 | tee probe.log
