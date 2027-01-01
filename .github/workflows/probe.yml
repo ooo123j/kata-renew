@@ -29,7 +29,7 @@ jobs:
         nohup python3 local_bridge.py > bridge.log 2>&1 &
         sleep 1
         cat bridge.log || true
-    - name: 🗑 删除账号1 socks5 服务器（先看编辑页结构）
+    - name: 🗑 删除账号1 socks5 服务器
       env:
         K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
         K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
@@ -74,48 +74,25 @@ jobs:
             return False
 
 
-        DUMP_EXPR = r"""
-        (function(){
-          var out = {url: location.href, title: document.title};
-          out.links = Array.from(document.querySelectorAll('a[href]')).map(function(a){
-            return (a.getAttribute('href') || '') + ' | ' + ((a.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40));
-          }).filter(function(x, i, arr){ return arr.indexOf(x) === i; }).slice(0, 100);
-          out.buttons = Array.from(document.querySelectorAll('button, input[type=submit], input[type=button]')).map(function(b){
-            return ((b.innerText || b.value || '').trim().replace(/\s+/g, ' ').slice(0, 30)) + ' | type=' + (b.type || '') + ' | onclick=' + ((b.getAttribute('onclick') || '').slice(0, 120)) + ' | form=' + (b.getAttribute('form') || '') + ' | name=' + (b.name || (b.id || ''));
-          }).slice(0, 60);
-          out.forms = Array.from(document.querySelectorAll('form')).map(function(f){
-            return {action: f.getAttribute('action') || '', method: f.method, fields: Array.from(f.querySelectorAll('input, button, select, textarea')).map(function(i){ return (i.name || i.id || i.tagName) + ':' + (i.type || '') + '=' + String(i.value || '').slice(0, 20); })};
-          }).slice(0, 10);
-          out.hasDeleteWord = document.body.innerHTML.indexOf('elete') >= 0 || document.body.innerHTML.indexOf('upprim') >= 0;
-          out.text = document.body.innerText.replace(/\s+/g, ' ').slice(0, 1800);
-          return JSON.stringify(out);
-        })()
-        """
+        TEXT_EXPR = "(function(){ return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 1200); })()"
 
-        DEL_CTRL_EXPR = r"""
+        VIS_BTNS = r"""
         (function(){
-          var res = [];
-          var els = Array.from(document.querySelectorAll('button, a, input[type=submit], input[type=button], form'));
-          els.forEach(function(e){
-            var t = ((e.innerText || e.value || '') + ' ' + (e.getAttribute('onclick') || '') + ' ' + (e.getAttribute('action') || '') + ' ' + (e.getAttribute('href') || '')).toLowerCase();
-            if (t.indexOf('delete') >= 0 || t.indexOf('supprim') >= 0) {
-              var r = e.getBoundingClientRect ? e.getBoundingClientRect() : {width: 1, height: 1};
-              res.push((e.tagName + ' ' + ((e.innerText || e.value || '').trim().slice(0, 40)) + ' href=' + (e.getAttribute('href') || '') + ' action=' + (e.getAttribute('action') || '') + ' onclick=' + (e.getAttribute('onclick') || '').slice(0, 150) + ' vis=' + (r.width > 0 || r.height > 0)));
-            }
-          });
-          return JSON.stringify(res);
+          return JSON.stringify(Array.from(document.querySelectorAll('button, a, input[type=submit]')).filter(function(b){
+            var r = b.getBoundingClientRect(); return r.width > 0 || r.height > 0;
+          }).map(function(b){
+            return ((b.innerText || b.value || '').trim().slice(0, 30)) + ' | ' + b.tagName + ' | type=' + (b.type || '') + ' | name=' + (b.name || '') + ' | id=' + (b.id || '');
+          }).slice(-30));
         })()
         """
 
 
-        def dump(sb, tag):
+        def state(sb, tag):
             try:
-                s = sb.execute_script(DUMP_EXPR)
-                print(tag + "_BEGIN", flush=True)
-                print(s, flush=True)
-                print(tag + "_END", flush=True)
+                print(tag + "_TEXT", sb.execute_script(TEXT_EXPR), flush=True)
+                print(tag + "_BTNS", sb.execute_script(VIS_BTNS), flush=True)
             except Exception as e:
-                print("DUMP_ERR", tag, str(e)[:300], flush=True)
+                print(tag + "_ERR", str(e)[:200], flush=True)
 
 
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
@@ -135,16 +112,43 @@ jobs:
             sb.open("https://dashboard.katabump.com/servers/edit?id=" + SD)
             time.sleep(4)
             print("EDIT_URL", sb.get_current_url(), flush=True)
-            dump(sb, "EDIT")
+
+            print("DELFORM_HTML", sb.execute_script("(function(){var f=document.querySelector('form[action*=\"delete-server\"]');return f? f.innerHTML.replace(/\\s+/g,' ').slice(0,1500):'NONE';})()"), flush=True)
+            print("ALTCHA_BEFORE", sb.execute_script("(function(){var w=document.querySelector('altcha-widget');var i=document.querySelector('input[name*=altcha]');return JSON.stringify({widget: !!w, wid: w? (w.getAttribute('id')||'')+'/'+(w.getAttribute('name')||''):'', inp: i? (i.name+' len='+(i.value||'').length):null});})()"), flush=True)
+
+            r = sb.execute_script("(function(){var bs=Array.from(document.querySelectorAll('button'));for(var i=0;i<bs.length;i++){var b=bs[i];if((b.innerText||'').trim().toLowerCase()==='delete server'){b.click();return 'clicked';}}return 'nofind';})()")
+            print("CLICK_DELSERVER", r, flush=True)
+            time.sleep(2.5)
+            state(sb, "MODAL")
+
+            # 看看有没有变成可见的确认按钮
+            r2 = sb.execute_script(r"""
+            (function(){
+              var bs = Array.from(document.querySelectorAll('button, input[type=submit]'));
+              for (var i = 0; i < bs.length; i++) {
+                var b = bs[i];
+                var r = b.getBoundingClientRect();
+                var t = (b.innerText || b.value || '').trim().toLowerCase();
+                if ((r.width > 0 || r.height > 0) && (t === 'delete' || t === 'yes' || t === 'confirm' || t === 'yes, delete' || t === 'confirm delete')) {
+                  b.click();
+                  return 'clicked2:' + t;
+                }
+              }
+              return 'no-confirm-btn';
+            })()
+            """)
+            print("CLICK_CONFIRM", r2, flush=True)
+            time.sleep(4)
+            state(sb, "AFTER")
+
+            print("AFTER_URL", sb.get_current_url(), flush=True)
             try:
-                print("EDIT_DEL_CTRLS", sb.execute_script(DEL_CTRL_EXPR), flush=True)
+                sb.open("https://dashboard.katabump.com/dashboard")
+                time.sleep(3)
+                print("DASH2_TEXT", sb.execute_script(TEXT_EXPR), flush=True)
+                print("DASH2_EDITLINKS", sb.execute_script("(function(){return JSON.stringify(Array.from(document.querySelectorAll('a[href*=\"/servers/edit?id=\"]')).map(function(a){return a.getAttribute('href');}));})()"), flush=True)
             except Exception as e:
-                print("DEL_CTRL_ERR", str(e)[:200], flush=True)
-            try:
-                html = sb.execute_script("(function(){ return document.documentElement.outerHTML.length + ' :: ' + document.documentElement.outerHTML.slice(0, 200); })()")
-                print("HTML_HEAD", (html or '')[:400], flush=True)
-            except Exception as e:
-                print("HTML_ERR", str(e)[:200], flush=True)
+                print("DASH2_EXC", str(e)[:200], flush=True)
         PYEOF
         (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
