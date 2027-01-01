@@ -30,129 +30,22 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: ▶️ 启动+探测 v3
-      env:
-        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
-        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+    - name: ✅ 代理最终验证
       run: |
-        cat > op_tmp.py <<'PYEOF'
-        import os, time, json, socket, ssl, base64 as b64m
-        from seleniumbase import SB
-        import app as ka
-        
-        ka.EMAIL = os.environ.get("K2_EMAIL", "")
-        ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
-        NEW_IP = "51.83.6.5"
-        SERVER = "13ad53d9"
-        BASE = "https://control.katabump.com"
-        
-        
-        def login_v2(sb):
-            sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
-            time.sleep(8)
-            sb.wait_for_element('input[type="email"]', timeout=20)
+        cat > verify_tmp.py <<'PYEOF'
+        import requests
+        p = {'https': 'https://wangbuhao:ns123456789@dati.kdns.fr:20026'}
+        for url in ['https://api.ipify.org', 'https://www.cloudflare.com/cdn-cgi/trace']:
             try:
-                for btn in sb.find_elements("button"):
-                    if "Accept" in (btn.text or ""):
-                        btn.click()
-                        time.sleep(0.5)
-                        break
-            except Exception:
-                pass
-            ka.js_fill_input(sb, 'input[type="email"]', ka.EMAIL)
-            time.sleep(1)
-            ka.js_fill_input(sb, 'input[type="password"]', ka.PASSWORD)
-            time.sleep(3)
-            has = sb.execute_script('return !!document.querySelector("input[name=cf-turnstile-response]")')
-            if has:
-                try:
-                    ka.handle_turnstile(sb)
-                except Exception:
-                    pass
-            sb.press_keys('input[name="password"]', '\n')
-            for _ in range(15):
-                time.sleep(1)
-                if '/dashboard' in sb.get_current_url():
-                    return True
-            return False
-        
-        
-        def sget(sb, url, n=1500):
-            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
-            try:
-                return sb.execute_script(js) or ""
+                r = requests.get(url, proxies=p, timeout=30)
+                print('AUTH', url, r.status_code, r.text[:120].replace('\n', ' | '), flush=True)
             except Exception as e:
-                return "EXC " + str(e)[:200]
-        
-        
-        def post_power(sb, action):
-            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/power") + ",false);"
-                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
-                  "x.setRequestHeader('Content-Type','application/json'); x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
-                  "x.send(JSON.stringify({signal:" + json.dumps(action) + "})); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
-            return sb.execute_script(js) or ""
-        
-        
-        with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
-            ok = False
-            for _t in range(3):
-                try:
-                    ok = login_v2(sb)
-                except Exception as e:
-                    print("LOGIN_EXC", str(e)[:200], flush=True)
-                print("LOGIN_TRY", _t + 1, ok, flush=True)
-                if ok:
-                    break
-                time.sleep(8)
-            if not ok:
-                raise SystemExit(1)
-        
-            sb.open("https://dashboard.katabump.com/servers/edit?id=442267")
-            time.sleep(2.5)
-            vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
-            ident = vals[1] if len(vals) > 1 else ""
-            pw = vals[2] if len(vals) > 2 else ""
-            sb.open(BASE + "/auth/login")
-            time.sleep(2.5)
-            ka.js_fill_input(sb, 'input[name="username"]', ident)
-            ka.js_fill_input(sb, 'input[name="password"]', pw)
-            sb.click('button[type="submit"]')
-            time.sleep(6)
-            print("CP URL", sb.get_current_url(), flush=True)
-        
-            print("LIST", sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/list?directory=%2F", 300)[:200], flush=True)
-            print("POWER", post_power(sb, "start")[:200], flush=True)
-        
-            for i in range(12):
-                time.sleep(4)
-                res = sget(sb, BASE + "/api/client/servers/" + SERVER + "/resources", 400)
-                print("RES", i, res[4:220], flush=True)
-                if '"current_state":"running"' in res:
-                    break
-        
-            # 直接 IP 探测
-            try:
-                s = socket.create_connection((NEW_IP, 20026), 15)
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                ss = ctx.wrap_socket(s, server_hostname="dati.kdns.fr")
-                print("TLS OK", ss.version(), str(ss.getpeercert())[:200], flush=True)
-                auth = b64m.b64encode(b"wangbuhao:ns123456789").decode()
-                ss.sendall(("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic %s\r\n\r\n" % auth).encode())
-                print("CONNECT_RESP", ss.recv(300).decode(errors="ignore")[:200], flush=True)
-                ss.close()
-            except Exception as e:
-                print("SOCK_EXC", str(e)[:200], flush=True)
-        
-            # 通过域名探测（看 DNS 是否已生效）
-            try:
-                print("DNS_RESOLVE", socket.getaddrinfo("dati.kdns.fr", 20026, socket.AF_INET)[:1], flush=True)
-                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
-                s.close()
-                print("DOMAIN_TCP_OK", flush=True)
-            except Exception as e:
-                print("DOMAIN_EXC", str(e)[:200], flush=True)
+                print('AUTH_EXC', url, str(e)[:200], flush=True)
+        try:
+            r = requests.get('https://api.ipify.org', proxies={'https': 'https://dati.kdns.fr:20026'}, timeout=30)
+            print('NOAUTH', r.status_code, r.text[:80], flush=True)
+        except Exception as e:
+            print('NOAUTH_EXC', str(e)[:200], flush=True)
         PYEOF
-        (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
-        cat op.log >> "$GITHUB_STEP_SUMMARY"
+        (python3 -u verify_tmp.py 2>&1 || true) | tee verify.log
+        cat verify.log >> "$GITHUB_STEP_SUMMARY"
