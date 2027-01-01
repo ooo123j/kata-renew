@@ -6,6 +6,11 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        acct: [2, 1]
     steps:
     - uses: actions/checkout@v6
 
@@ -32,24 +37,29 @@ jobs:
 
     - name: 🔍 查看页面结构
       env:
-        KATABUMP_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
-        KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+        ACCT: ${{ matrix.acct }}
+        K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
+        K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
+        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
       run: |
         cat > probe_tmp.py <<'PYEOF'
         import os, time
         from seleniumbase import SB
         import app as ka
 
+        ACCT = os.environ.get("ACCT", "1")
+        ka.EMAIL = os.environ.get("K1_EMAIL" if ACCT == "1" else "K2_EMAIL", "")
+        ka.PASSWORD = os.environ.get("K1_PASSWORD" if ACCT == "1" else "K2_PASSWORD", "")
+
         JS_DUMP = """
         (function(){
           var c = document.body.cloneNode(true);
           c.querySelectorAll('style,script,noscript').forEach(function(e){e.remove();});
           var txt = (c.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\n{2,}/g, '\\n').trim();
-          var links = Array.from(document.querySelectorAll('a')).map(a => [(a.innerText||'').trim().slice(0,50), a.getAttribute('href'), a.getAttribute('onclick')||'', a.getAttribute('data-bs-toggle')||'', a.getAttribute('data-bs-target')||'', a.getAttribute('data-confirm')||'']);
-          var buttons = Array.from(document.querySelectorAll('button, input[type=submit], input[type=button]')).map(b => [(b.innerText||b.value||'').trim().slice(0,50), b.getAttribute('type')||'', b.getAttribute('data-bs-toggle')||'', b.getAttribute('data-bs-target')||'', b.getAttribute('onclick')||'', b.getAttribute('formaction')||'', b.disabled?'disabled':'']);
-          var forms = Array.from(document.querySelectorAll('form')).map(f => [f.getAttribute('action')||'', f.getAttribute('method')||'', Array.from(f.querySelectorAll('input,select,textarea')).map(i => [i.tagName, i.getAttribute('type')||'', i.getAttribute('name')||'', i.getAttribute('value')||'', (i.innerText||'').slice(0,80)]).slice(0, 30)]);
-          var modals = Array.from(document.querySelectorAll('.modal')).map(m => [m.id||'', (m.innerText||'').replace(/\\s+/g,' ').slice(0, 600)]);
-          return JSON.stringify({url: location.href, txt: txt.slice(0, 4000), links: links.slice(0, 80), buttons: buttons.slice(0, 60), forms: forms.slice(0, 10), modals: modals.slice(0, 10)});
+          var links = Array.from(document.querySelectorAll('a')).map(a => [(a.innerText||'').trim().slice(0,40), a.getAttribute('href')]);
+          var forms = Array.from(document.querySelectorAll('form')).filter(f => (f.getAttribute('action')||'').indexOf('set-lang') < 0).map(f => [f.getAttribute('action')||'', f.getAttribute('method')||'', Array.from(f.querySelectorAll('input,select,textarea,button')).map(i => [i.tagName, i.getAttribute('type')||'', i.getAttribute('name')||'', i.getAttribute('value')||'', (i.innerText||'').trim().slice(0,40), i.checked?'checked':'']).slice(0, 40)]);
+          return JSON.stringify({url: location.href, txt: txt.slice(0, 3000), links: links.slice(0, 60), forms: forms.slice(0, 8)});
         })()
         """
 
@@ -63,7 +73,12 @@ jobs:
             print("LOGIN_OK", ok)
             if not ok:
                 raise SystemExit(1)
-            for url in ["https://dashboard.katabump.com/servers/edit?id=396536", "https://dashboard.katabump.com/servers/create"]:
+            urls = []
+            if ACCT == "2":
+                urls = ["https://dashboard.katabump.com/servers/edit?id=432338", "https://dashboard.katabump.com/domains/"]
+            else:
+                urls = ["https://dashboard.katabump.com/domains/"]
+            for url in urls:
                 sb.open(url)
                 time.sleep(3)
                 print("==== PAGE", url)
