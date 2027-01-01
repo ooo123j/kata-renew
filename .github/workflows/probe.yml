@@ -140,13 +140,17 @@ jobs:
             print("CODE_LEN", len(code), flush=True)
             print("WRITE", write_file(sb, "%2Findex.js", code), flush=True)
             print("RES0", sget(sb, BASE + "/api/client/servers/" + SHORT + "/resources", 300), flush=True)
-            print("POWER start", post_power(sb, "start"), flush=True)
+            print("POWER restart", post_power(sb, "restart"), flush=True)
+            time.sleep(6)
+            import re
             for i in range(15):
-                time.sleep(4)
                 res = sget(sb, BASE + "/api/client/servers/" + SHORT + "/resources", 400)
-                print("RES", i, res[4:250], flush=True)
-                if '"current_state":"running"' in res and i >= 1:
+                print("RES", i, res[4:280], flush=True)
+                mm = re.search(r'"uptime":(\d+)', res)
+                up = int(mm.group(1)) if mm else 0
+                if '"current_state":"running"' in res and up < 60000 and i >= 1:
                     break
+                time.sleep(4)
             time.sleep(4)
             print("RES_END", sget(sb, BASE + "/api/client/servers/" + SHORT + "/resources", 400), flush=True)
             fl = sget(sb, BASE + "/api/client/servers/" + SHORT + "/files/list?directory=%2F", 600)
