@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🗑️ 删除服务器 432338（带调试）
+    - name: 🔍 确认删除并查看创建页表单
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -44,11 +44,20 @@ jobs:
         ka.EMAIL = os.environ.get("K2_EMAIL", "")
         ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
 
-        JS_OPEN_DEL = "(function(){var b=document.querySelector('button[data-bs-target=\"#delete-modal\"]'); if(!b) return 'no btn'; b.click(); return 'clicked';})()"
-        JS_ALTCHA_LEN = "(function(){var i=document.querySelector('#delete-modal input[name=\"altcha\"]'); return i ? i.value.length : -1;})()"
-        JS_CLICK_CB = "(function(){var c=document.querySelector('#delete-modal input[type=checkbox]'); if(!c) return 'no cb'; c.click(); return 'cb clicked';})()"
-        JS_ALERTS = "(function(){return Array.from(document.querySelectorAll('.alert')).map(function(a){return (a.innerText||'').trim().slice(0,200);}).join(' || ');})()"
-        JS_TITLE = "(function(){return document.title;})()"
+        JS_BODY = "(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ');})()"
+        JS_CREATE_FORMS = """
+        (function(){
+          var fs = Array.from(document.querySelectorAll('form')).filter(function(f){ return (f.getAttribute('action')||'').indexOf('set-lang') < 0; });
+          return JSON.stringify(fs.map(function(f){
+            return {
+              action: f.getAttribute('action')||'', method: f.getAttribute('method')||'',
+              els: Array.from(f.querySelectorAll('input,select,textarea,button,label,altcha-widget')).map(function(i){
+                return [i.tagName, i.getAttribute('type')||'', i.getAttribute('name')||'', i.getAttribute('id')||'', i.getAttribute('value')||'', (i.innerText||i.textContent||'').replace(/\\s+/g,' ').trim().slice(0,40), i.checked?1:0];
+              }).slice(0, 120)
+            };
+          }));
+        })()
+        """
 
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             try:
@@ -60,55 +69,18 @@ jobs:
             if not ok:
                 raise SystemExit(1)
 
-            sb.open("https://dashboard.katabump.com/servers/edit?id=432338")
-            time.sleep(3)
-            print("AT", sb.get_current_url())
-            print("OPEN", sb.execute_script(JS_OPEN_DEL))
+            sb.open("https://dashboard.katabump.com/dashboard")
             time.sleep(2)
+            body = sb.execute_script(JS_BODY)
+            i = body.find("Your servers")
+            print("DASH_SERVERS_SNIPPET", body[i:i+400] if i >= 0 else body[:400])
 
-            for i in range(8):
-                v = sb.execute_script(JS_ALTCHA_LEN)
-                print("ALTCHA", i, v)
-                if v and v > 20:
-                    break
-                if i == 0:
-                    print(sb.execute_script(JS_CLICK_CB))
-                time.sleep(1.5)
-
-            print("BEFORE_SUBMIT_ALERTS", sb.execute_script(JS_ALERTS))
-            btn = sb.find_element('#delete-modal button[type="submit"]')
-            btn.click()
-            print("SUBMIT_CLICKED")
-
-            for i in range(12):
-                time.sleep(1)
-                u = sb.get_current_url()
-                print("T+%d URL %s" % (i + 1, u))
-                if 'edit' not in u:
-                    break
-
-            print("FINAL_URL", sb.get_current_url())
-            print("FINAL_TITLE", sb.execute_script(JS_TITLE))
-            print("FINAL_ALERTS", sb.execute_script(JS_ALERTS))
-            print("BODY_FINAL", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,800);})()"))
-
-            if 'edit' in sb.get_current_url():
-                print("TRY_FETCH")
-                try:
-                    res = sb.execute_script("""
-                    (async function(){
-                      try {
-                        var f = document.querySelector('#delete-modal form');
-                        if (!f) return 'no form';
-                        var fd = new FormData(f);
-                        var r = await fetch(f.action, {method:'POST', body: fd, headers:{'Accept':'application/json','X-Requested-With':'XMLHttpRequest'}});
-                        var t = await r.text();
-                        return 'status=' + r.status + ' body=' + t.slice(0, 500);
-                      } catch (e) { return 'err ' + e; }
-                    })()
-                    """)
-                    print("FETCH_RESULT", res)
-                except Exception as e:
-                    print("fetch exception", e)
+            sb.open("https://dashboard.katabump.com/servers/create")
+            time.sleep(3)
+            print("CREATE_URL", sb.get_current_url())
+            print("CREATE_FORMS_JSON", sb.execute_script(JS_CREATE_FORMS))
+            body2 = sb.execute_script(JS_BODY)
+            j = body2.find("Create server")
+            print("CREATE_TEXT_SNIPPET", body2[j:j+1200] if j >= 0 else body2[:600])
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
