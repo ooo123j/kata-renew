@@ -30,12 +30,11 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🌐 DNS结构+面板API v2
+    - name: 🌐 DNS编辑表单+面板API v3
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
       run: |
-        set -o pipefail
         cat > op_tmp.py <<'PYEOF'
         import os, time, json
         from seleniumbase import SB
@@ -99,15 +98,17 @@ jobs:
         
             sb.open("https://dashboard.katabump.com/domains/manage?id=153730")
             time.sleep(3)
-            raw = sget(sb, "https://dashboard.katabump.com/domains/manage?id=153730", 200000)
-            print("RAW_LEN", len(raw), flush=True)
-            body = raw.split("|", 1)[1] if "|" in raw else raw
-            i = body.find("51.68.234.157")
-            print("=====DNS_RAW_AROUND=====", flush=True)
-            print(body[max(0, i - 1800): i + 1800] if i >= 0 else "NOT FOUND", flush=True)
-            j = body.find("37.114.41.97")
-            print("=====DNS_RAW_AROUND_2=====", flush=True)
-            print(body[max(0, j - 900): j + 900] if j >= 0 else "NOT FOUND", flush=True)
+            # 点 @ 记录的编辑按钮
+            r = sb.execute_script("return (function(){try{var tr=document.querySelector('tr.record-row[data-name=\"@\"]'); if(!tr) return 'NO_TR'; var b=tr.querySelector('.btn-edit-record'); if(!b) return 'NO_BTN'; b.click(); return 'CLICKED';}catch(e){return 'ERR '+e;}})()")
+            print("EDITCLICK", r, flush=True)
+            time.sleep(1.5)
+            dump = sb.execute_script("return (function(){try{var ms=Array.from(document.querySelectorAll('.modal, [role=dialog], dialog')).filter(function(m){return m.offsetParent!==null || m.className.indexOf('show')>=0;}); return JSON.stringify(ms.map(function(m){return {id:m.id, cls:m.className, html:m.outerHTML.slice(0,2600)};}));}catch(e){return 'ERR '+e;}})()")
+            print("=====EDIT_MODAL=====", flush=True)
+            print((dump or "")[:5200], flush=True)
+            # 所有 form 的 action（去掉语言菜单）
+            forms = sb.execute_script("return (function(){try{return JSON.stringify(Array.from(document.querySelectorAll('form')).filter(function(f){return (f.getAttribute('action')||'').indexOf('set-lang')<0;}).map(function(f){return {action:f.getAttribute('action'), id:f.id, html:f.outerHTML.slice(0,500)};}));}catch(e){return 'ERR '+e;}})()")
+            print("=====FORMS=====", flush=True)
+            print((forms or "")[:3000], flush=True)
         
             # ---------------- 控制面板 ----------------
             sb.open("https://dashboard.katabump.com/servers/edit?id=442267")
@@ -123,16 +124,15 @@ jobs:
             time.sleep(6)
             print("CP LOGIN URL", sb.get_current_url(), flush=True)
         
-            csrf = sb.execute_script('var m=document.querySelector(\'meta[name="csrf-token"]\'); return m?m.getAttribute("content"):"";')
-            print("CSRF_META", (csrf or "")[:20], flush=True)
+            csrf = sb.execute_script("return (function(){var m=document.querySelector('meta[name=\"csrf-token\"]'); return m?m.getAttribute('content'):'';})()")
+            print("CSRF_META", (csrf or "")[:12], flush=True)
         
             for path in ["/api/client/servers/13ad53d9",
-                         "/api/client/servers/13ad53d9?include=allocations",
                          "/api/client/servers/13ad53d9/files/list?directory=%2F",
                          "/api/client/servers/13ad53d9/startup"]:
                 r = sget(sb, "https://control.katabump.com" + path, 1400)
                 print("=====API=====", path, flush=True)
                 print(r[:1500], flush=True)
         PYEOF
-        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 | tee op.log
+        (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
