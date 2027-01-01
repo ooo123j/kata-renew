@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔑 面板 tab 内容
+    - name: 🔑 go-server 凭据
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -92,8 +92,13 @@ jobs:
         
             sb.open("https://dashboard.katabump.com/servers/edit?id=442267")
             time.sleep(2.5)
-            print("PANES", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('.tab-pane')).map(function(p){return [p.id, p.className.slice(0,40), (p.innerText||'').replace(/\\s+/g,' ').slice(0,600)];}))")[:3000])
-            print("TAB_LINKS", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('[data-bs-toggle=\"tab\"],a[href*=\"#\"]')).map(function(a){return [a.getAttribute('href'), (a.innerText||'').trim().slice(0,30)];}).slice(0,20))")[:1200])
-            print("CTL_HREF", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href*=\"control.katabump.com\"]')).map(function(a){return [a.href, (a.innerText||'').trim()];}))")[:500])
+            h = sb.execute_script("(function(){var g=document.getElementById('go-server'); return g? g.innerHTML : 'none';})()")
+            print("GO_HTML", (h or "")[:3000])
+            iv = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server button, #go-server a, #go-server textarea')).map(function(e){return [e.tagName, e.name||'', e.id||'', e.type||'', (e.value||'').slice(0,80), (e.innerText||'').slice(0,30)];}))")
+            print("GO_ELS", (iv or "")[:1500])
+            sb.open("https://control.katabump.com/auth/login")
+            time.sleep(2.5)
+            print("CP_URL", sb.get_current_url())
+            print("CP_INPUTS", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('input,button')).slice(0,15).map(function(e){return [e.tagName,e.name||e.id,e.type,e.placeholder||'', (e.innerText||'').slice(0,20)];}))")[:800])
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
