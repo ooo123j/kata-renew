@@ -4,13 +4,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  probe:
+  op:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        acct: [2, 1]
     steps:
     - uses: actions/checkout@v6
 
@@ -35,33 +30,18 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔍 查看页面结构
+    - name: 🗑️ 删除旧服务器 432338
       env:
-        ACCT: ${{ matrix.acct }}
-        K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
-        K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
       run: |
-        cat > probe_tmp.py <<'PYEOF'
+        cat > op_tmp.py <<'PYEOF'
         import os, time
         from seleniumbase import SB
         import app as ka
 
-        ACCT = os.environ.get("ACCT", "1")
-        ka.EMAIL = os.environ.get("K1_EMAIL" if ACCT == "1" else "K2_EMAIL", "")
-        ka.PASSWORD = os.environ.get("K1_PASSWORD" if ACCT == "1" else "K2_PASSWORD", "")
-
-        JS_DUMP = """
-        (function(){
-          var c = document.body.cloneNode(true);
-          c.querySelectorAll('style,script,noscript').forEach(function(e){e.remove();});
-          var txt = (c.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\n{2,}/g, '\\n').trim();
-          var links = Array.from(document.querySelectorAll('a')).map(a => [(a.innerText||'').trim().slice(0,40), a.getAttribute('href')]);
-          var forms = Array.from(document.querySelectorAll('form')).filter(f => (f.getAttribute('action')||'').indexOf('set-lang') < 0).map(f => [f.getAttribute('action')||'', f.getAttribute('method')||'', Array.from(f.querySelectorAll('input,select,textarea,button')).map(i => [i.tagName, i.getAttribute('type')||'', i.getAttribute('name')||'', i.getAttribute('value')||'', (i.innerText||'').trim().slice(0,40), i.checked?'checked':'']).slice(0, 40)]);
-          return JSON.stringify({url: location.href, txt: txt.slice(0, 3000), links: links.slice(0, 60), forms: forms.slice(0, 8)});
-        })()
-        """
+        ka.EMAIL = os.environ.get("K2_EMAIL", "")
+        ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
 
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             try:
@@ -73,16 +53,41 @@ jobs:
             print("LOGIN_OK", ok)
             if not ok:
                 raise SystemExit(1)
-            urls = []
-            if ACCT == "2":
-                urls = ["https://dashboard.katabump.com/servers/edit?id=432338", "https://dashboard.katabump.com/domains/"]
-            else:
-                urls = ["https://dashboard.katabump.com/domains/"]
-            for url in urls:
-                sb.open(url)
-                time.sleep(3)
-                print("==== PAGE", url)
-                print(sb.execute_script(JS_DUMP))
-                print("==== END", url)
+
+            sb.open("https://dashboard.katabump.com/servers/edit?id=432338")
+            time.sleep(3)
+            print("AT", sb.get_current_url())
+
+            print("CLICK_DELETE_BTN", sb.execute_script("var b=document.querySelector('button[data-bs-target=\"#delete-modal\"]'); if(!b) return 'no btn'; b.click(); return 'clicked';"))
+            time.sleep(2.5)
+            print("MODAL_SHOW", sb.execute_script("return !!document.querySelector('#delete-modal.show')"))
+            html = sb.execute_script("var m=document.querySelector('#delete-modal'); return m ? m.outerHTML.slice(0, 4000) : '';")
+            print("MODAL_HTML_START")
+            print(html)
+            print("MODAL_HTML_END")
+
+            for i in range(6):
+                v = sb.execute_script("var i=document.querySelector('#delete-modal input[name=\"altcha\"]'); return i ? i.value.length : -1;")
+                print("ALTCHA_LEN_TRY", i, v)
+                if v and v > 20:
+                    break
+                if i == 1:
+                    sb.execute_script("var c=document.querySelector('#delete-modal input[type=checkbox]'); if(c) c.click();")
+                time.sleep(2)
+
+            try:
+                btn = sb.find_element('#delete-modal button[type="submit"]')
+                btn.click()
+                print("SUBMIT_CLICKED selenium")
+            except Exception as e:
+                print("selenium submit err", e)
+                sb.execute_script("var b=document.querySelector('#delete-modal button[type=submit]'); if(b) b.click();")
+                print("SUBMIT_CLICKED js")
+
+            time.sleep(8)
+            print("AFTER_URL", sb.get_current_url())
+            print("ALERT", ka._read_alert(sb))
+            body = sb.execute_script("var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1200);")
+            print("BODY_AFTER", body)
         PYEOF
-        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 probe_tmp.py 2>&1 | tee probe.log
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
