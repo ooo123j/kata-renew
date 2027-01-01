@@ -30,14 +30,10 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🚀 上传+启动+探测 v2
+    - name: ▶️ 启动+探测 v3
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
-        PROXY_INDEX_JS_B64: ${{ secrets.PROXY_INDEX_JS_B64 }}
-        PROXY_CONFIG_JSON_B64: ${{ secrets.PROXY_CONFIG_JSON_B64 }}
-        PROXY_FULLCHAIN_B64: ${{ secrets.PROXY_FULLCHAIN_B64 }}
-        PROXY_PRIVKEY_B64: ${{ secrets.PROXY_PRIVKEY_B64 }}
       run: |
         cat > op_tmp.py <<'PYEOF'
         import os, time, json, socket, ssl, base64 as b64m
@@ -89,31 +85,11 @@ jobs:
                 return "EXC " + str(e)[:200]
         
         
-        def upload_to_url(sb, url, name, b64):
-            js = ("return (function(){try{var b=atob(" + json.dumps(b64) + "); var arr=new Uint8Array(b.length);"
-                  "for(var i=0;i<b.length;i++)arr[i]=b.charCodeAt(i);"
-                  "var f=new File([arr], " + json.dumps(name) + ", {type:'application/octet-stream'});"
-                  "var fd=new FormData(); fd.append('files', f);"
-                  "var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(url) + ",false);"
-                  "x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
-                  "x.send(fd); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
-            return sb.execute_script(js) or ""
-        
-        
-        def write_file(sb, path, content):
-            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/files/write?file=" + path) + ",false);"
-                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
-                  "x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
-                  "x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');"
-                  "x.send(" + json.dumps(content) + "); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
-            return sb.execute_script(js) or ""
-        
-        
         def post_power(sb, action):
             js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/power") + ",false);"
                   "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
                   "x.setRequestHeader('Content-Type','application/json'); x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
-                  "x.send(JSON.stringify({action:" + json.dumps(action) + "})); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
+                  "x.send(JSON.stringify({signal:" + json.dumps(action) + "})); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
             return sb.execute_script(js) or ""
         
         
@@ -144,75 +120,39 @@ jobs:
             time.sleep(6)
             print("CP URL", sb.get_current_url(), flush=True)
         
-            # ---------- 取签名上传地址 ----------
-            up = sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/upload?directory=%2F", 600)
-            print("UPLOAD_URL_RESP", up[:600], flush=True)
-            url = None
-            try:
-                j = json.loads(up.split("|", 1)[1])
-                url = (j.get("attributes") or {}).get("url")
-            except Exception as e:
-                print("UPURL_PARSE_ERR", str(e)[:120], flush=True)
-        
-            files = [("index.js", "PROXY_INDEX_JS_B64", "text"), ("config.json", "PROXY_CONFIG_JSON_B64", "text"),
-                     ("fullchain.pem", "PROXY_FULLCHAIN_B64", "text"), ("privkey.pem", "PROXY_PRIVKEY_B64", "text")]
-        
-            if url:
-                print("UPURL_HOST", url.split("/")[2] if "//" in url else url[:40], flush=True)
-                for name, envname, mode in files:
-                    b64 = os.environ.get(envname, "")
-                    r = upload_to_url(sb, url, name, b64)
-                    print("UPLOAD", name, len(b64), "->", r[:120], flush=True)
-        
-            print("LIST1", sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/list?directory=%2F", 800)[:500], flush=True)
-        
-            # 检查是否已全部上传成功
-            got = sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/list?directory=%2F", 20000)
-            have = set()
-            try:
-                for it in json.loads(got.split("|", 1)[1]).get("data", []):
-                    have.add(it["attributes"]["name"])
-            except Exception as e:
-                print("LISTPARSE", str(e)[:100], flush=True)
-            missing = [n for n, _, _ in files if n not in have]
-            print("MISSING", missing, flush=True)
-        
-            if missing:
-                # 备选：files/write 直接写文本内容
-                for name, envname, mode in files:
-                    if name in missing:
-                        raw = b64m.b64decode(os.environ.get(envname, "") or "").decode("utf-8", errors="ignore")
-                        r = write_file(sb, "%2F" + name, raw)
-                        print("WRITE", name, "->", r[:120], flush=True)
-                print("LIST2", sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/list?directory=%2F", 800)[:500], flush=True)
-        
-            # ---------- 启动 ----------
+            print("LIST", sget(sb, BASE + "/api/client/servers/" + SERVER + "/files/list?directory=%2F", 300)[:200], flush=True)
             print("POWER", post_power(sb, "start")[:200], flush=True)
-            time.sleep(3)
-            for i in range(10):
+        
+            for i in range(12):
+                time.sleep(4)
                 res = sget(sb, BASE + "/api/client/servers/" + SERVER + "/resources", 400)
-                print("RES", i, res[4:200], flush=True)
+                print("RES", i, res[4:220], flush=True)
                 if '"current_state":"running"' in res:
                     break
-                time.sleep(4)
         
-            # ---------- 探测 ----------
-            for attempt in range(3):
-                try:
-                    s = socket.create_connection((NEW_IP, 20026), 15)
-                    ctx = ssl.create_default_context()
-                    ctx.check_hostname = False
-                    ctx.verify_mode = ssl.CERT_NONE
-                    ss = ctx.wrap_socket(s, server_hostname="dati.kdns.fr")
-                    print("TLS OK", ss.version(), str(ss.getpeercert())[:300], flush=True)
-                    auth = b64m.b64encode(b"wangbuhao:ns123456789").decode()
-                    ss.sendall(("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic %s\r\n\r\n" % auth).encode())
-                    print("CONNECT_RESP", ss.recv(300).decode(errors="ignore")[:200], flush=True)
-                    ss.close()
-                    break
-                except Exception as e:
-                    print("SOCK_EXC", attempt, str(e)[:200], flush=True)
-                    time.sleep(5)
+            # 直接 IP 探测
+            try:
+                s = socket.create_connection((NEW_IP, 20026), 15)
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                ss = ctx.wrap_socket(s, server_hostname="dati.kdns.fr")
+                print("TLS OK", ss.version(), str(ss.getpeercert())[:200], flush=True)
+                auth = b64m.b64encode(b"wangbuhao:ns123456789").decode()
+                ss.sendall(("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic %s\r\n\r\n" % auth).encode())
+                print("CONNECT_RESP", ss.recv(300).decode(errors="ignore")[:200], flush=True)
+                ss.close()
+            except Exception as e:
+                print("SOCK_EXC", str(e)[:200], flush=True)
+        
+            # 通过域名探测（看 DNS 是否已生效）
+            try:
+                print("DNS_RESOLVE", socket.getaddrinfo("dati.kdns.fr", 20026, socket.AF_INET)[:1], flush=True)
+                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
+                s.close()
+                print("DOMAIN_TCP_OK", flush=True)
+            except Exception as e:
+                print("DOMAIN_EXC", str(e)[:200], flush=True)
         PYEOF
         (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
