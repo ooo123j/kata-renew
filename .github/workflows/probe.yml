@@ -29,10 +29,11 @@ jobs:
         nohup python3 local_bridge.py > bridge.log 2>&1 &
         sleep 1
         cat bridge.log || true
-    - name: 📥 读取线上 index.js 源码
+    - name: 🚀 部署 v2（SOCKS5 支持 Telegram 免认证）
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+        MIX_B64: ${{ secrets.PROXY_MIX_V2_B64 }}
       run: |
         cat > op_tmp.py <<'PYEOF'
         import os, time, json, base64 as b64m
@@ -75,6 +76,32 @@ jobs:
             return False
 
 
+
+        def sget(sb, url, n=300):
+            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
+            try:
+                return sb.execute_script(js) or ""
+            except Exception as e:
+                return "EXC " + str(e)[:200]
+
+
+        def write_file(sb, path, content):
+            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/files/write?file=" + path) + ",false);"
+                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
+                  "x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
+                  "x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');"
+                  "x.send(" + json.dumps(content) + "); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
+            return sb.execute_script(js) or ""
+
+
+        def post_power(sb, action):
+            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/power") + ",false);"
+                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
+                  "x.setRequestHeader('Content-Type','application/json'); x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
+                  "x.send(JSON.stringify({signal:" + json.dumps(action) + "})); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
+            return sb.execute_script(js) or ""
+
+
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             ok = False
             for _t in range(3):
@@ -90,7 +117,6 @@ jobs:
                 raise SystemExit(1)
             links = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href*=\"/servers/edit?id=\"]')).map(function(a){return a.getAttribute('href');}))")
             arr = json.loads(links or "[]")
-            print("EDITLINKS", links, flush=True)
             href = arr[0]
             sb.open(href if href.startswith("http") else ("https://dashboard.katabump.com" + href))
             time.sleep(2.5)
@@ -105,15 +131,72 @@ jobs:
             sb.click('button[type="submit"]')
             time.sleep(6)
             print("CP URL", sb.get_current_url(), flush=True)
-            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/files/contents?file=%2Findex.js") + ",false); x.send(); return x.status+'@@'+(x.responseText||'');}catch(e){return 'ERR '+e;}})()"
-            res = sb.execute_script(js) or ""
-            print("RESP_HEAD", res[:60].replace("\n", " "), flush=True)
-            st, _, raw = res.partition("@@")
-            print("STATUS", st, "LEN", len(raw), flush=True)
-            b64 = b64m.b64encode(raw.encode("utf-8")).decode()
-            print("SRC_BEGIN", flush=True)
-            print(b64, flush=True)
-            print("SRC_END", flush=True)
+
+            code = b64m.b64decode(os.environ.get("MIX_B64", "")).decode("utf-8", errors="ignore")
+            print("CODE_LEN", len(code), flush=True)
+            print("WRITE", write_file(sb, "%2Findex.js", code), flush=True)
+            print("POWER restart", post_power(sb, "restart"), flush=True)
+            for i in range(12):
+                time.sleep(4)
+                res = sget(sb, BASE + "/api/client/servers/" + SERVER + "/resources", 300)
+                print("RES", i, res[4:150], flush=True)
+                if '"current_state":"running"' in res and i >= 1:
+                    break
+            time.sleep(6)
+
+            import requests
+            try:
+                r = requests.get("https://api.ipify.org", proxies={"https": "https://wangbuhao:ns123456789@dati.kdns.fr:20026"}, timeout=30)
+                print("HTTPS_PROXY", r.status_code, repr(r.text[:60]), flush=True)
+            except Exception as e:
+                print("HTTPS_PROXY_EXC", str(e)[:200], flush=True)
+
+            try:
+                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
+                s.settimeout(15)
+                s.sendall(b"\x05\x01\x02")
+                print("SOCK_AUTH_GREET", s.recv(2).hex(), flush=True)
+                u, p = b"wangbuhao", b"ns123456789"
+                s.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+                print("SOCK_AUTH_RES", s.recv(2).hex(), flush=True)
+                host = b"api.ipify.org"
+                s.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + struct.pack(">H", 443))
+                print("SOCK_AUTH_CONNECT", s.recv(10).hex(), flush=True)
+                ctx = ssl.create_default_context()
+                ss = ctx.wrap_socket(s, server_hostname="api.ipify.org")
+                ss.sendall(b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n")
+                data = b""
+                while True:
+                    d = ss.recv(4096)
+                    if not d:
+                        break
+                    data += d
+                print("SOCK_AUTH_HTTP", data.split(b"\r\n")[0], data[-20:], flush=True)
+                ss.close()
+            except Exception as e:
+                print("SOCK_AUTH_EXC", str(e)[:200], flush=True)
+
+            try:
+                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
+                s.settimeout(15)
+                s.sendall(b"\x05\x01\x00")
+                print("NOAUTH_GREET", s.recv(2).hex(), flush=True)
+                s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("149.154.167.50") + struct.pack(">H", 443))
+                print("NOAUTH_TG_CONNECT", s.recv(10).hex(), flush=True)
+                s.close()
+            except Exception as e:
+                print("NOAUTH_TG_EXC", str(e)[:200], flush=True)
+
+            try:
+                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
+                s.settimeout(15)
+                s.sendall(b"\x05\x01\x00")
+                s.recv(2)
+                s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("1.1.1.1") + struct.pack(">H", 443))
+                print("NOAUTH_REJECT", s.recv(10).hex(), flush=True)
+                s.close()
+            except Exception as e:
+                print("NOAUTH_REJECT_EXC", str(e)[:200], flush=True)
         PYEOF
         (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
