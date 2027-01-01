@@ -65,7 +65,17 @@ jobs:
                 time.sleep(1.2)
 
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
-            ok = ka.login(sb)
+            ok = False
+            for _try in range(3):
+                try:
+                    ok = ka.login(sb)
+                except Exception as _e:
+                    print("LOGIN_EXC", _e)
+                    ok = False
+                print("LOGIN_ATTEMPT", _try + 1, ok)
+                if ok:
+                    break
+                time.sleep(10)
             print("LOGIN_OK", ok)
             if not ok:
                 raise SystemExit(1)
