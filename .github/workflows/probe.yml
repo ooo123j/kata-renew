@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔐 控制面版登录尝试
+    - name: 🔐 控制面板登录
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -75,6 +75,10 @@ jobs:
             return False
         
         
+        def body(sb, n=600):
+            return (sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,%d);})()" % n) or "")
+        
+        
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             ok = False
             for _t in range(3):
@@ -91,42 +95,33 @@ jobs:
         
             sb.open("https://dashboard.katabump.com/servers/edit?id=442267")
             time.sleep(2.5)
-            meta = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return [e.tagName, e.type||'', e.name||'', e.id||'', (e.value||'').length, e.disabled?1:0];}))")
-            print("GO_INPUTS_META", (meta or "")[:800], flush=True)
             vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
-            link = ""
-            ident = ""
-            pw = ""
-            for v in vals:
-                if v.startswith("http"):
-                    link = v
-            ident = "13ad53d9" if "13ad53d9" in vals else ""
-            for v in vals:
-                if v and v != link and v != ident:
-                    pw = v
-                    break
+            print("VALS_LEN", len(vals), [len(v) for v in vals], flush=True)
+            link = vals[0] if len(vals) > 0 else ""
+            ident = vals[1] if len(vals) > 1 else ""
+            pw = vals[2] if len(vals) > 2 else ""
             print("LINK", link, flush=True)
             print("IDENT", ident, flush=True)
             print("PW_LEN", len(pw), flush=True)
         
             sb.open("https://control.katabump.com/auth/login")
             time.sleep(2.5)
-            print("CP_URL", sb.get_current_url(), flush=True)
-            print("CP_FIELDS", (sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('input, button')).slice(0,15).map(function(e){return [e.tagName, e.name||e.id||'', e.type||'', e.placeholder||'', (e.innerText||'').slice(0,20)];}))") or "")[:800], flush=True)
+            ka.js_fill_input(sb, 'input[name="username"]', ident)
+            time.sleep(0.5)
+            ka.js_fill_input(sb, 'input[name="password"]', pw)
+            time.sleep(0.5)
+            print("FILLED", sb.execute_script('return [document.querySelector("input[name=username]").value.length, document.querySelector("input[name=password]").value.length]'), flush=True)
+            sb.click('button[type="submit"]')
+            time.sleep(7)
+            print("AFTER URL", sb.get_current_url(), "TITLE", (sb.get_title() or "")[:60], flush=True)
+            print("AFTER TEXT", body(sb, 400), flush=True)
         
-            for attempt in [ident, ka.EMAIL, "a37127fa09a7f9b"]:
-                if not attempt:
-                    continue
-                sb.open("https://control.katabump.com/auth/login")
-                time.sleep(2)
-                ka.js_fill_input(sb, 'input[name="user"]', attempt)
-                ka.js_fill_input(sb, 'input[name="password"]', pw)
-                sb.click('button[type="submit"]')
-                time.sleep(7)
-                print("TRY_USER", attempt[:5] + "***", "URL", sb.get_current_url(), "TITLE", (sb.get_title() or "")[:60], flush=True)
-                print("TRY_TEXT", (sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,300);})()") or "")[:300], flush=True)
-                if '/auth/login' not in sb.get_current_url():
-                    break
+            if '/auth/login' not in sb.get_current_url():
+                sb.open("https://control.katabump.com/server/13ad53d9")
+                time.sleep(3)
+                print("SRV URL", sb.get_current_url(), flush=True)
+                print("SRV TEXT", body(sb, 800), flush=True)
+                print("SRV LINKS", (sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href]')).map(function(a){return a.getAttribute('href');}).slice(0,40))") or "")[:1200], flush=True)
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 | tee op.log
         cat op.log >> "$GITHUB_STEP_SUMMARY"
