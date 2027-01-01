@@ -35,6 +35,7 @@ jobs:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
       run: |
+        set -o pipefail
         cat > op_tmp.py <<'PYEOF'
         import os, time
         from seleniumbase import SB
@@ -42,6 +43,13 @@ jobs:
 
         ka.EMAIL = os.environ.get("K2_EMAIL", "")
         ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
+
+        JS_OPEN_DEL = "(function(){var b=document.querySelector('button[data-bs-target=\"#delete-modal\"]'); if(!b) return 'no btn'; b.click(); return 'clicked';})()"
+        JS_MODAL_SHOW = "(function(){return !!document.querySelector('#delete-modal.show');})()"
+        JS_MODAL_HTML = "(function(){var m=document.querySelector('#delete-modal'); return m ? m.outerHTML.slice(0, 4000) : '';})()"
+        JS_ALTCHA_LEN = "(function(){var i=document.querySelector('#delete-modal input[name=\"altcha\"]'); return i ? i.value.length : -1;})()"
+        JS_CLICK_CB = "(function(){var c=document.querySelector('#delete-modal input[type=checkbox]'); if(!c) return 'no cb'; c.click(); return 'cb clicked';})()"
+        JS_BODY = "(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1200);})()"
 
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
             try:
@@ -58,21 +66,20 @@ jobs:
             time.sleep(3)
             print("AT", sb.get_current_url())
 
-            print("CLICK_DELETE_BTN", sb.execute_script("var b=document.querySelector('button[data-bs-target=\"#delete-modal\"]'); if(!b) return 'no btn'; b.click(); return 'clicked';"))
+            print("CLICK_DELETE_BTN", sb.execute_script(JS_OPEN_DEL))
             time.sleep(2.5)
-            print("MODAL_SHOW", sb.execute_script("return !!document.querySelector('#delete-modal.show')"))
-            html = sb.execute_script("var m=document.querySelector('#delete-modal'); return m ? m.outerHTML.slice(0, 4000) : '';")
+            print("MODAL_SHOW", sb.execute_script(JS_MODAL_SHOW))
             print("MODAL_HTML_START")
-            print(html)
+            print(sb.execute_script(JS_MODAL_HTML))
             print("MODAL_HTML_END")
 
             for i in range(6):
-                v = sb.execute_script("var i=document.querySelector('#delete-modal input[name=\"altcha\"]'); return i ? i.value.length : -1;")
+                v = sb.execute_script(JS_ALTCHA_LEN)
                 print("ALTCHA_LEN_TRY", i, v)
                 if v and v > 20:
                     break
                 if i == 1:
-                    sb.execute_script("var c=document.querySelector('#delete-modal input[type=checkbox]'); if(c) c.click();")
+                    print("CB", sb.execute_script(JS_CLICK_CB))
                 time.sleep(2)
 
             try:
@@ -81,13 +88,12 @@ jobs:
                 print("SUBMIT_CLICKED selenium")
             except Exception as e:
                 print("selenium submit err", e)
-                sb.execute_script("var b=document.querySelector('#delete-modal button[type=submit]'); if(b) b.click();")
+                sb.execute_script("(function(){var b=document.querySelector('#delete-modal button[type=submit]'); if(b) b.click();})()")
                 print("SUBMIT_CLICKED js")
 
             time.sleep(8)
             print("AFTER_URL", sb.get_current_url())
             print("ALERT", ka._read_alert(sb))
-            body = sb.execute_script("var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1200);")
-            print("BODY_AFTER", body)
+            print("BODY_AFTER", sb.execute_script(JS_BODY))
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
