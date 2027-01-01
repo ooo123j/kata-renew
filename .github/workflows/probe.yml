@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🔬 创建页脚本诊断
+    - name: 🆕 创建新服务器 v2
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -44,35 +44,114 @@ jobs:
         ka.EMAIL = os.environ.get("K2_EMAIL", "")
         ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
         
+        JS_ALERTS = "(function(){return Array.from(document.querySelectorAll('.alert')).map(function(a){return (a.innerText||'').trim().slice(0,300);}).join(' || ');})()"
+        JS_CREATE_FORM = "(function(){var b=document.querySelector('#create-server'); if(!b) return 'no btn'; var f=b.closest('form'); return f ? f.outerHTML : 'no form';})()"
+        JS_ALTCHA_LEN = "(function(){var i=document.querySelector('input[name=altcha]'); return i ? i.value.length : -1;})()"
         
-        def login_v2(sb):
-            sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
-            time.sleep(8)
-            sb.wait_for_element('input[type="email"]', timeout=20)
-            ka.js_fill_input(sb, 'input[type="email"]', ka.EMAIL)
-            time.sleep(1)
-            ka.js_fill_input(sb, 'input[type="password"]', ka.PASSWORD)
-            time.sleep(3)
-            sb.press_keys('input[name="password"]', '\n')
-            for _ in range(15):
-                time.sleep(1)
-                if '/dashboard' in sb.get_current_url():
-                    return True
-            return False
-        
+        def prep(sb):
+            sb.open("https://dashboard.katabump.com/servers/create")
+            time.sleep(2.5)
+            print("AT", sb.get_current_url())
+            print("SET_NAME", sb.execute_script("(function(){var i=document.querySelector('#inputText'); if(!i) return 'no input'; i.value='cv'; i.dispatchEvent(new Event('input',{bubbles:true})); return i.value;})()"))
+            print("SET_PLAN", sb.execute_script("(function(){var s=document.querySelector('#plan-select'); var o=Array.from(s.options).find(function(o){return /Free/i.test(o.text);}); if(!o) return 'no free option'; s.value=o.value; s.dispatchEvent(new Event('change',{bubbles:true})); return 'set '+o.value;})()"))
+            print("TYPE_NODEJS", sb.execute_script("(function(){var r=document.querySelector('input[name=type][value=\"1\"]'); if(!r) return 'no radio'; r.checked=true; r.dispatchEvent(new Event('change',{bubbles:true})); return r.checked;})()"))
+            print("TERMS", sb.execute_script("(function(){var c=document.querySelector('#acceptTerms'); if(!c) return 'no terms'; if(!c.checked) c.click(); return c.checked;})()"))
+            print("ALTCHA_CB", sb.execute_script("(function(){var c=document.querySelector('altcha-widget input[type=checkbox]'); if(!c){c=document.querySelector('input[id^=altcha_checkbox]');} if(!c) return 'no altcha cb'; if(!c.checked) c.click(); return c.id;})()"))
+            for i in range(10):
+                v = sb.execute_script(JS_ALTCHA_LEN)
+                if v and v > 20:
+                    print("ALTCHA_LEN ok", v)
+                    break
+                time.sleep(1.2)
         
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
-            print("LOGIN", login_v2(sb))
+            def login_v2(sb):
+                sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
+                time.sleep(8)
+                try:
+                    sb.wait_for_element('input[type="email"]', timeout=20)
+                except Exception as _e:
+                    print("LOGINV2 no email field", _e)
+                    return False
+                try:
+                    for btn in sb.find_elements("button"):
+                        if "Accept" in (btn.text or ""):
+                            btn.click()
+                            time.sleep(0.5)
+                            break
+                except Exception:
+                    pass
+                ka.js_fill_input(sb, 'input[type="email"]', ka.EMAIL)
+                time.sleep(1)
+                ka.js_fill_input(sb, 'input[type="password"]', ka.PASSWORD)
+                time.sleep(3)
+                has = sb.execute_script('return !!document.querySelector("input[name=cf-turnstile-response]")')
+                print("LOGINV2 HAS_TS", has)
+                print("LOGINV2 EXISTS_JS", sb.execute_script(ka._EXISTS_JS))
+                if has:
+                    print("LOGINV2 handle", ka.handle_turnstile(sb))
+                sb.press_keys('input[name="password"]', '\n')
+                for _ in range(15):
+                    time.sleep(1)
+                    u = sb.get_current_url()
+                    if '/dashboard' in u:
+                        print("LOGINV2 OK", u)
+                        return True
+                print("LOGINV2 FAIL", sb.get_current_url())
+                return False
+        
+            ok = False
+            for _try in range(3):
+                try:
+                    ok = login_v2(sb)
+                except Exception as _e:
+                    print("LOGIN_EXC", _e)
+                    ok = False
+                print("LOGIN_ATTEMPT", _try + 1, ok)
+                if ok:
+                    break
+                time.sleep(8)
+            print("LOGIN_OK", ok)
+            if not ok:
+                raise SystemExit(1)
+        
+            sb.open("https://dashboard.katabump.com/servers")
+            time.sleep(2.5)
+            print("DASH_TEXT", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,800);})()"))
+        
             sb.open("https://dashboard.katabump.com/servers/create")
-            time.sleep(3)
-            print("SCRIPTS", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('script')).map(function(s){return [s.src, (s.textContent||'').length];}))"))
-            n = sb.execute_script("return document.querySelectorAll('script:not([src])').length")
-            print("INLINE_CNT", n)
-            for i in range(min(6, n or 0)):
-                txt = sb.execute_script("return (document.querySelectorAll('script:not([src])')[%d].textContent||'').slice(0,2500)" % i)
-                print("INLINE_%d" % i, txt)
-            print("FORM_ATTRS", sb.execute_script("(function(){var f=document.querySelector('#form-server'); return JSON.stringify(Array.from(f.attributes).map(function(a){return [a.name,a.value];}));})()"))
-            print("HIDDEN_INPUTS", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#form-server input[type=hidden]')).map(function(i){return [i.name,(i.value||'').slice(0,40),i.id];}))"))
-            print("BTN_ATTRS", sb.execute_script("(function(){var b=document.querySelector('#create-server'); return b? b.outerHTML.slice(0,400):'no';})()"))
+            time.sleep(2.5)
+            print("FORM_HTML", (sb.execute_script(JS_CREATE_FORM) or "")[:5000])
+            print("SELECT_HTML", sb.execute_script("return (document.querySelector('#plan-select').outerHTML||'').slice(0,2500)"))
+        
+            try:
+                import re as _re
+                src = sb.get_page_source() or ""
+                low = src.lower()
+                for m in _re.finditer("out of stock", low):
+                    print("OOS_CTX", src[max(0, m.start()-500):m.start()+200].replace("\n", " ")[:700])
+                cnt = 0
+                for m in _re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>", low):
+                    seg = src[m.end(): m.end()+1500].replace("\n", " ")
+                    print("INLINE_JS_%d" % cnt, seg[:1200])
+                    cnt += 1
+                print("INLINE_JS_TOTAL", cnt)
+                print("SCRIPT_SRCS", _re.findall(r'<script[^>]*src="([^"]+)"', src)[:20])
+            except Exception as _e:
+                print("SRC_ANALYSIS_ERR", _e)
+        
+            prep(sb)
+            print("BEFORE_ALERTS", sb.execute_script(JS_ALERTS))
+            sb.click('#create-server')
+            print("SUBMIT_CLICKED")
+            for i in range(10):
+                time.sleep(1)
+                u = sb.get_current_url()
+                print("T+%d URL %s" % (i + 1, u))
+                if 'create' not in u:
+                    break
+            print("AFTER_URL", sb.get_current_url())
+            print("AFTER_ALERTS", sb.execute_script(JS_ALERTS))
+            print("AFTER_BODY", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,400);})()"))
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
