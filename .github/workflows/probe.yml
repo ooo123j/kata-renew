@@ -1,0 +1,170 @@
+name: Kata Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  op:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests pyautogui pillow
+        seleniumbase install chromedriver
+
+    - name: 🌉 启动本地代理桥接
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        export BRIDGE_UPSTREAM="$(BRIDGE_UPSTREAM="$BRIDGE_UPSTREAM" python3 -c 'import os,re;u=os.environ["BRIDGE_UPSTREAM"].strip();u=u if "://" in u else "https://"+u;h,s,t=u.rpartition("@");print(h+s+re.sub(r"^[^:/]+(:[0-9]+)?/?$","tubo.datipy.us.ci:8997",t))')"
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 1
+        cat bridge.log || true
+    - name: 🔁 还原为纯 HTTPS 代理
+      env:
+        K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
+        K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
+      run: |
+        cat > op_tmp.py <<'PYEOF'
+        import os, time, json, base64 as b64m
+        from seleniumbase import SB
+        import app as ka
+
+        ka.EMAIL = os.environ.get("K2_EMAIL", "")
+        ka.PASSWORD = os.environ.get("K2_PASSWORD", "")
+        SERVER = "13ad53d9"
+        BASE = "https://control.katabump.com"
+
+
+        def login_v2(sb):
+            sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
+            time.sleep(8)
+            sb.wait_for_element('input[type="email"]', timeout=20)
+            try:
+                for btn in sb.find_elements("button"):
+                    if "Accept" in (btn.text or ""):
+                        btn.click()
+                        time.sleep(0.5)
+                        break
+            except Exception:
+                pass
+            ka.js_fill_input(sb, 'input[type="email"]', ka.EMAIL)
+            time.sleep(1)
+            ka.js_fill_input(sb, 'input[type="password"]', ka.PASSWORD)
+            time.sleep(3)
+            has = sb.execute_script('return !!document.querySelector("input[name=cf-turnstile-response]")')
+            if has:
+                try:
+                    ka.handle_turnstile(sb)
+                except Exception:
+                    pass
+            sb.press_keys('input[name="password"]', '\n')
+            for _ in range(15):
+                time.sleep(1)
+                if '/dashboard' in sb.get_current_url():
+                    return True
+            return False
+
+
+
+
+        def sget(sb, url, n=300):
+            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
+            try:
+                return sb.execute_script(js) or ""
+            except Exception as e:
+                return "EXC " + str(e)[:200]
+
+
+        def write_file(sb, path, content):
+            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/files/write?file=" + path) + ",false);"
+                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
+                  "x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
+                  "x.setRequestHeader('Content-Type','text/plain;charset=UTF-8');"
+                  "x.send(" + json.dumps(content) + "); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
+            return sb.execute_script(js) or ""
+
+
+        def post_power(sb, action):
+            js = ("return (function(){try{var x=new XMLHttpRequest(); x.open('POST'," + json.dumps(BASE + "/api/client/servers/" + SERVER + "/power") + ",false);"
+                  "var m=document.querySelector('meta[name=\"csrf-token\"]'); if(m)x.setRequestHeader('X-CSRF-TOKEN', m.getAttribute('content'));"
+                  "x.setRequestHeader('Content-Type','application/json'); x.setRequestHeader('X-Requested-With','XMLHttpRequest'); x.setRequestHeader('Accept','application/json');"
+                  "x.send(JSON.stringify({signal:" + json.dumps(action) + "})); return x.status+'|'+(x.responseText||'').slice(0,200);}catch(e){return 'ERR '+e;}})()")
+            return sb.execute_script(js) or ""
+
+
+        HTTPS_ONLY_B64 = "Ly8gSFRUUFMg5q2j5ZCR5Luj55CG77yIQ09OTkVDVCDpmqfpgZMgKyDmma7pgJogaHR0cCDmmI7mlofor7fmsYLvvInvvIzml6DnrKzkuInmlrnkvp3otZYKLy8g6YWN572u77ya546v5aKD5Y+Y6YePIFBST1hZX1VTRVIgLyBQUk9YWV9QQVNTIC8gU0VSVkVSX1BPUlTvvIzmiJblkIznm67lvZXnmoQgY29uZmlnLmpzb27vvJvor4Hkuabmlofku7YgZnVsbGNoYWluLnBlbeOAgXByaXZrZXkucGVtCi8vIOWMuuWIhuaWueW8j++8mui/nuaOpeesrOS4gOS4quWtl+iKguaYryAweDA1IC0+IFNPQ0tTNe+8m+WFtuWugyAtPiDmjIkgVExTIOS6pOe7mSBIVFRQUyDku6PnkIYKLy8g6YWN572u77ya546v5aKD5Y+Y6YePIFBST1hZX1VTRVIgLyBQUk9YWV9QQVNTIC8gU0VSVkVSX1BPUlTvvIzmiJblkIznm67lvZXnmoQgY29uZmlnLmpzb27vvJvor4Hkuabmlofku7YgZnVsbGNoYWluLnBlbeOAgXByaXZrZXkucGVtCid1c2Ugc3RyaWN0JzsKCmNvbnN0IGh0dHBzID0gcmVxdWlyZSgnaHR0cHMnKTsKY29uc3QgaHR0cCA9IHJlcXVpcmUoJ2h0dHAnKTsKY29uc3QgbmV0ID0gcmVxdWlyZSgnbmV0Jyk7CmNvbnN0IGZzID0gcmVxdWlyZSgnZnMnKTsKY29uc3QgcGF0aCA9IHJlcXVpcmUoJ3BhdGgnKTsKY29uc3QgZG5zID0gcmVxdWlyZSgnZG5zJyk7CmNvbnN0IGNyeXB0byA9IHJlcXVpcmUoJ2NyeXB0bycpOwoKbGV0IGNmZyA9IHt9Owp0cnkgewogIGNmZyA9IEpTT04ucGFyc2UoZnMucmVhZEZpbGVTeW5jKHBhdGguam9pbihfX2Rpcm5hbWUsICdjb25maWcuanNvbicpLCAndXRmOCcpKTsKfSBjYXRjaCB7fQpjb25zdCBVU0VSID0gcHJvY2Vzcy5lbnYuUFJPWFlfVVNFUiB8fCBjZmcudXNlciB8fCAnJzsKY29uc3QgUEFTUyA9IHByb2Nlc3MuZW52LlBST1hZX1BBU1MgfHwgY2ZnLnBhc3MgfHwgJyc7CmNvbnN0IFBPUlQgPSBOdW1iZXIocHJvY2Vzcy5lbnYuU0VSVkVSX1BPUlQgfHwgMjAzNzIpOwpjb25zdCBMT0cgPSAoLi4uYSkgPT4gY29uc29sZS5sb2cobmV3IERhdGUoKS50b0lTT1N0cmluZygpLCAuLi5hKTsKCmlmICghVVNFUiB8fCAhUEFTUykgewogIGNvbnNvbGUuZXJyb3IoJ+e8uuWwkSBQUk9YWV9VU0VSIC8gUFJPWFlfUEFTU++8jOS4uumBv+WFjeWPmOaIkOS6uuS6uuWPr+eUqOeahOW8gOaUvuS7o+eQhu+8jOeoi+W6j+mAgOWHuuOAgicpOwogIHByb2Nlc3MuZXhpdCgxKTsKfQoKY29uc3Qgb3B0aW9ucyA9IHsKICBrZXk6IGZzLnJlYWRGaWxlU3luYyhwYXRoLmpvaW4oX19kaXJuYW1lLCAncHJpdmtleS5wZW0nKSksCiAgY2VydDogZnMucmVhZEZpbGVTeW5jKHBhdGguam9pbihfX2Rpcm5hbWUsICdmdWxsY2hhaW4ucGVtJykpLAogIG1pblZlcnNpb246ICdUTFN2MS4yJywKfTsKCmZ1bmN0aW9uIGlzUHJpdmF0ZShpcCkgewogIGlmIChuZXQuaXNJUHY0KGlwKSkgewogICAgY29uc3QgcCA9IGlwLnNwbGl0KCcuJykubWFwKE51bWJlcik7CiAgICByZXR1cm4gKAogICAgICBwWzBdID09PSAwIHx8IHBbMF0gPT09IDEwIHx8IHBbMF0gPT09IDEyNyB8fAogICAgICAocFswXSA9PT0gMTAwICYmIHBbMV0gPj0gNjQgJiYgcFsxXSA8PSAxMjcpIHx8CiAgICAgIChwWzBdID09PSAxNjkgJiYgcFsxXSA9PT0gMjU0KSB8fAogICAgICAocFswXSA9PT0gMTcyICYmIHBbMV0gPj0gMTYgJiYgcFsxXSA8PSAzMSkgfHwKICAgICAgKHBbMF0gPT09IDE5MiAmJiBwWzFdID09PSAxNjgpIHx8CiAgICAgIHBbMF0gPj0gMjI0CiAgICApOwogIH0KICBjb25zdCB2NiA9IGlwLnRvTG93ZXJDYXNlKCk7CiAgcmV0dXJuIHY2ID09PSAnOjonIHx8IHY2ID09PSAnOjoxJyB8fCAvXjo6ZmZmZjooMTBcLnwxMjdcLnwxNjlcLjI1NFwufDE3MlwuKDFbNi05XXwyXGR8M1swMV0pXC58MTkyXC4xNjhcLikvLnRlc3QodjYpIHx8CiAgICAvXmZbY2RdLy50ZXN0KHY2KSB8fCAvXmZlWzg5YWJdLy50ZXN0KHY2KTsKfQoKZnVuY3Rpb24gYXV0aG9yaXplZChyZXEpIHsKICBjb25zdCBoID0gcmVxLmhlYWRlcnNbJ3Byb3h5LWF1dGhvcml6YXRpb24nXSB8fCAnJzsKICBpZiAoIWguc3RhcnRzV2l0aCgnQmFzaWMgJykpIHJldHVybiBmYWxzZTsKICBjb25zdCBnb3QgPSBCdWZmZXIuZnJvbShoLnNsaWNlKDYpLnRyaW0oKSwgJ2Jhc2U2NCcpLnRvU3RyaW5nKCd1dGY4Jyk7CiAgY29uc3Qgd2FudCA9IGAke1VTRVJ9OiR7UEFTU31gOwogIGNvbnN0IGEgPSBjcnlwdG8uY3JlYXRlSGFzaCgnc2hhMjU2JykudXBkYXRlKGdvdCkuZGlnZXN0KCk7CiAgY29uc3QgYiA9IGNyeXB0by5jcmVhdGVIYXNoKCdzaGEyNTYnKS51cGRhdGUod2FudCkuZGlnZXN0KCk7CiAgcmV0dXJuIGNyeXB0by50aW1pbmdTYWZlRXF1YWwoYSwgYik7Cn0KCmZ1bmN0aW9uIGRlbnkocmVzLCBjb2RlLCB0ZXh0KSB7CiAgcmVzLndyaXRlSGVhZChjb2RlLCB7CiAgICAnUHJveHktQXV0aGVudGljYXRlJzogJ0Jhc2ljIHJlYWxtPSJwcm94eSInLAogICAgJ0NvbnRlbnQtVHlwZSc6ICd0ZXh0L3BsYWluOyBjaGFyc2V0PXV0Zi04JywKICAgICdDb250ZW50LUxlbmd0aCc6IEJ1ZmZlci5ieXRlTGVuZ3RoKHRleHQpLAogIH0pOwogIHJlcy5lbmQodGV4dCk7Cn0KCmZ1bmN0aW9uIHJlc29sdmVQdWJsaWMoaG9zdCkgewogIHJldHVybiBuZXcgUHJvbWlzZSgocmVzb2x2ZSwgcmVqZWN0KSA9PiB7CiAgICBkbnMubG9va3VwKGhvc3QsIHsgYWxsOiB0cnVlIH0sIChlcnIsIGFkZHJzKSA9PiB7CiAgICAgIGlmIChlcnIgfHwgIWFkZHJzLmxlbmd0aCkgcmV0dXJuIHJlamVjdChuZXcgRXJyb3IoJ0ROUyDop6PmnpDlpLHotKUnKSk7CiAgICAgIGlmIChhZGRycy5zb21lKChhKSA9PiBpc1ByaXZhdGUoYS5hZGRyZXNzKSkpIHJldHVybiByZWplY3QobmV3IEVycm9yKCfnpoHmraLorr/pl67lhoXnvZHlnLDlnYAnKSk7CiAgICAgIGNvbnN0IHY0ID0gYWRkcnMuZmluZCgoYSkgPT4gYS5mYW1pbHkgPT09IDQpOwogICAgICByZXNvbHZlKCh2NCB8fCBhZGRyc1swXSkuYWRkcmVzcyk7CiAgICB9KTsKICB9KTsKfQoKY29uc3Qgc2VydmVyID0gaHR0cHMuY3JlYXRlU2VydmVyKG9wdGlvbnMsIChyZXEsIHJlcykgPT4gewogIGlmICghYXV0aG9yaXplZChyZXEpKSByZXR1cm4gZGVueShyZXMsIDQwNywgJ1Byb3h5IGF1dGhlbnRpY2F0aW9uIHJlcXVpcmVkJyk7CiAgbGV0IHRhcmdldDsKICB0cnkgewogICAgdGFyZ2V0ID0gbmV3IFVSTChyZXEudXJsKTsKICB9IGNhdGNoIHsKICAgIHJldHVybiBkZW55KHJlcywgNDAwLCAnQmFkIHJlcXVlc3QnKTsKICB9CiAgaWYgKHRhcmdldC5wcm90b2NvbCAhPT0gJ2h0dHA6JykgcmV0dXJuIGRlbnkocmVzLCA0MDAsICfku4XmlK/mjIEgaHR0cCDmmI7mlofor7fmsYLvvIxodHRwcyDor7fkvb/nlKggQ09OTkVDVCcpOwogIHJlc29sdmVQdWJsaWModGFyZ2V0Lmhvc3RuYW1lKQogICAgLnRoZW4oKGFkZHJlc3MpID0+IHsKICAgICAgY29uc3QgaGVhZGVycyA9IHsgLi4ucmVxLmhlYWRlcnMsIGhvc3Q6IHRhcmdldC5ob3N0IH07CiAgICAgIGRlbGV0ZSBoZWFkZXJzWydwcm94eS1hdXRob3JpemF0aW9uJ107CiAgICAgIGRlbGV0ZSBoZWFkZXJzWydwcm94eS1jb25uZWN0aW9uJ107CiAgICAgIGNvbnN0IHByZXEgPSBodHRwLnJlcXVlc3QoCiAgICAgICAgeyBob3N0OiBhZGRyZXNzLCBwb3J0OiB0YXJnZXQucG9ydCB8fCA4MCwgcGF0aDogdGFyZ2V0LnBhdGhuYW1lICsgdGFyZ2V0LnNlYXJjaCwgbWV0aG9kOiByZXEubWV0aG9kLCBoZWFkZXJzLCBmYW1pbHk6IG5ldC5pc0lQdjQoYWRkcmVzcykgPyA0IDogNiB9LAogICAgICAgIChwcmVzKSA9PiB7CiAgICAgICAgICByZXMud3JpdGVIZWFkKHByZXMuc3RhdHVzQ29kZSwgcHJlcy5zdGF0dXNNZXNzYWdlLCBwcmVzLmhlYWRlcnMpOwogICAgICAgICAgcHJlcy5waXBlKHJlcyk7CiAgICAgICAgfQogICAgICApOwogICAgICBwcmVxLm9uKCdlcnJvcicsIChlKSA9PiBkZW55KHJlcywgNTAyLCAnVXBzdHJlYW0gZXJyb3I6ICcgKyBlLm1lc3NhZ2UpKTsKICAgICAgcmVxLnBpcGUocHJlcSk7CiAgICB9KQogICAgLmNhdGNoKChlKSA9PiBkZW55KHJlcywgNDAzLCBlLm1lc3NhZ2UpKTsKfSk7CgpzZXJ2ZXIub24oJ2Nvbm5lY3QnLCAocmVxLCBjbGllbnRTb2NrZXQsIGhlYWQpID0+IHsKICBjb25zdCBmaW5pc2ggPSAoY29kZSwgbXNnKSA9PiB7CiAgICBjbGllbnRTb2NrZXQuZW5kKGBIVFRQLzEuMSAke2NvZGV9ICR7bXNnfVxyXG5Qcm94eS1BdXRoZW50aWNhdGU6IEJhc2ljIHJlYWxtPSJwcm94eSJcclxuQ29ubmVjdGlvbjogY2xvc2VcclxuQ29udGVudC1MZW5ndGg6IDBcclxuXHJcbmApOwogIH07CiAgaWYgKCFhdXRob3JpemVkKHJlcSkpIHJldHVybiBmaW5pc2goNDA3LCAnUHJveHkgQXV0aGVudGljYXRpb24gUmVxdWlyZWQnKTsKCiAgbGV0IGhvc3QsIHBvcnQ7CiAgY29uc3QgaWR4ID0gcmVxLnVybC5sYXN0SW5kZXhPZignOicpOwogIHRyeSB7CiAgICBob3N0ID0gcmVxLnVybC5zbGljZSgwLCBpZHgpLnJlcGxhY2UoL15cW3xcXSQvZywgJycpOwogICAgcG9ydCA9IE51bWJlcihyZXEudXJsLnNsaWNlKGlkeCArIDEpKSB8fCA0NDM7CiAgfSBjYXRjaCB7CiAgICByZXR1cm4gZmluaXNoKDQwMCwgJ0JhZCBSZXF1ZXN0Jyk7CiAgfQogIGlmICghaG9zdCB8fCBwb3J0IDwgMSB8fCBwb3J0ID4gNjU1MzUpIHJldHVybiBmaW5pc2goNDAwLCAnQmFkIFJlcXVlc3QnKTsKCiAgcmVzb2x2ZVB1YmxpYyhob3N0KQogICAgLnRoZW4oKGFkZHJlc3MpID0+IHsKICAgICAgY29uc3QgdXBzdHJlYW0gPSBuZXQuY29ubmVjdCh7IGhvc3Q6IGFkZHJlc3MsIHBvcnQsIGZhbWlseTogbmV0LmlzSVB2NChhZGRyZXNzKSA/IDQgOiA2IH0pOwogICAgICB1cHN0cmVhbS5zZXRUaW1lb3V0KDYwMDAwMCwgKCkgPT4gdXBzdHJlYW0uZGVzdHJveSgpKTsKICAgICAgdXBzdHJlYW0ub24oJ2Vycm9yJywgKCkgPT4gZmluaXNoKDUwMiwgJ0JhZCBHYXRld2F5JykpOwogICAgICB1cHN0cmVhbS5vbignY29ubmVjdCcsICgpID0+IHsKICAgICAgICBjbGllbnRTb2NrZXQud3JpdGUoJ0hUVFAvMS4xIDIwMCBDb25uZWN0aW9uIEVzdGFibGlzaGVkXHJcblByb3h5LUFnZW50OiBub2RlLWh0dHBzLXByb3h5XHJcblxyXG4nKTsKICAgICAgICBpZiAoaGVhZCAmJiBoZWFkLmxlbmd0aCkgdXBzdHJlYW0ud3JpdGUoaGVhZCk7CiAgICAgICAgdXBzdHJlYW0ucGlwZShjbGllbnRTb2NrZXQpOwogICAgICAgIGNsaWVudFNvY2tldC5waXBlKHVwc3RyZWFtKTsKICAgICAgfSk7CiAgICAgIGNsaWVudFNvY2tldC5vbignZXJyb3InLCAoKSA9PiB1cHN0cmVhbS5kZXN0cm95KCkpOwogICAgICBjbGllbnRTb2NrZXQub24oJ2Nsb3NlJywgKCkgPT4gdXBzdHJlYW0uZGVzdHJveSgpKTsKICAgIH0pCiAgICAuY2F0Y2goKGUpID0+IGZpbmlzaCg0MDMsICdGb3JiaWRkZW4nKSk7Cn0pOwoKc2VydmVyLm9uKCd0bHNDbGllbnRFcnJvcicsIChlKSA9PiBMT0coJ1RMUyDmj6HmiYvlpLHotKU6JywgZS5jb2RlIHx8IGUubWVzc2FnZSkpOwpzZXJ2ZXIub24oJ2Vycm9yJywgKGUpID0+IExPRygnSFRUUFMg5Luj55CG6ZSZ6K+vOicsIGUubWVzc2FnZSkpOwoKc2VydmVyLmxpc3RlbihQT1JULCAnMC4wLjAuMCcsICgpID0+IExPRyhgSFRUUFMg5Luj55CG5bey5ZCv5Yqo77yM55uR5ZCsIDAuMC4wLjA6JHtQT1JUfWApKTsK"
+
+        with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
+            ok = False
+            for _t in range(3):
+                try:
+                    ok = login_v2(sb)
+                except Exception as e:
+                    print("LOGIN_EXC", str(e)[:200], flush=True)
+                print("LOGIN_TRY", _t + 1, ok, flush=True)
+                if ok:
+                    break
+                time.sleep(8)
+            if not ok:
+                raise SystemExit(1)
+            links = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href*=\"/servers/edit?id=\"]')).map(function(a){return a.getAttribute('href');}))")
+            arr = json.loads(links or "[]")
+            href = arr[0]
+            sb.open(href if href.startswith("http") else ("https://dashboard.katabump.com" + href))
+            time.sleep(2.5)
+            vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
+            ident = vals[1] if len(vals) > 1 else ""
+            pw = vals[2] if len(vals) > 2 else ""
+            print("IDENT", ident, "PW_LEN", len(pw), flush=True)
+            sb.open(BASE + "/auth/login")
+            time.sleep(2.5)
+            ka.js_fill_input(sb, 'input[name="username"]', ident)
+            ka.js_fill_input(sb, 'input[name="password"]', pw)
+            sb.click('button[type="submit"]')
+            time.sleep(6)
+            print("CP URL", sb.get_current_url(), flush=True)
+
+            code = b64m.b64decode(HTTPS_ONLY_B64).decode("utf-8", errors="ignore")
+            print("CODE_LEN", len(code), flush=True)
+            print("WRITE", write_file(sb, "%2Findex.js", code), flush=True)
+            print("POWER restart", post_power(sb, "restart"), flush=True)
+            for i in range(12):
+                time.sleep(4)
+                res = sget(sb, BASE + "/api/client/servers/" + SERVER + "/resources", 300)
+                print("RES", i, res[4:150], flush=True)
+                if '"current_state":"running"' in res and i >= 1:
+                    break
+            time.sleep(6)
+
+            import requests
+            try:
+                r = requests.get("https://api.ipify.org", proxies={"https": "https://wangbuhao:ns123456789@dati.kdns.fr:20026"}, timeout=30)
+                print("HTTPS_PROXY", r.status_code, repr(r.text[:60]), flush=True)
+            except Exception as e:
+                print("HTTPS_PROXY_EXC", str(e)[:200], flush=True)
+
+            try:
+                s = socket.create_connection(("dati.kdns.fr", 20026), 15)
+                s.settimeout(6)
+                s.sendall(b"\x05\x01\x00")
+                try:
+                    d = s.recv(10)
+                    print("SOCKS_PROBE_GOT", d.hex(), flush=True)
+                except Exception as e:
+                    print("SOCKS_PROBE_SILENT", type(e).__name__, flush=True)
+                s.close()
+            except Exception as e:
+                print("SOCKS_PROBE_EXC", str(e)[:200], flush=True)
+        PYEOF
+        (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
+        cat op.log >> "$GITHUB_STEP_SUMMARY"
