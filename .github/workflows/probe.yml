@@ -30,7 +30,7 @@ jobs:
         sleep 1
         cat bridge.log || true
 
-    - name: 🆕 创建新服务器 v2
+    - name: 🔎 查看新服务器与域名
       env:
         K2_EMAIL: ${{ secrets.KATABUMP2_EMAIL }}
         K2_PASSWORD: ${{ secrets.KATABUMP2_PASSWORD }}
@@ -115,43 +115,29 @@ jobs:
             if not ok:
                 raise SystemExit(1)
         
-            sb.open("https://dashboard.katabump.com/servers")
+            sb.open("https://dashboard.katabump.com/dashboard")
             time.sleep(2.5)
-            print("DASH_TEXT", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,800);})()"))
-        
-            sb.open("https://dashboard.katabump.com/servers/create")
-            time.sleep(2.5)
-            print("FORM_HTML", (sb.execute_script(JS_CREATE_FORM) or "")[:5000])
-            print("SELECT_HTML", sb.execute_script("return (document.querySelector('#plan-select').outerHTML||'').slice(0,2500)"))
-        
+            print("DASH_URL", sb.get_current_url())
+            print("DASH_TEXT", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1500);})()"))
+            links = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href]')).map(function(a){return a.getAttribute('href');}).filter(function(h){return /edit|server|domain/i.test(h);}).slice(0,30))")
+            print("LINKS", links)
             try:
-                import re as _re
-                src = sb.get_page_source() or ""
-                low = src.lower()
-                for m in _re.finditer("out of stock", low):
-                    print("OOS_CTX", src[max(0, m.start()-500):m.start()+200].replace("\n", " ")[:700])
-                cnt = 0
-                for m in _re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>", low):
-                    seg = src[m.end(): m.end()+1500].replace("\n", " ")
-                    print("INLINE_JS_%d" % cnt, seg[:1200])
-                    cnt += 1
-                print("INLINE_JS_TOTAL", cnt)
-                print("SCRIPT_SRCS", _re.findall(r'<script[^>]*src="([^"]+)"', src)[:20])
-            except Exception as _e:
-                print("SRC_ANALYSIS_ERR", _e)
-        
-            prep(sb)
-            print("BEFORE_ALERTS", sb.execute_script(JS_ALERTS))
-            sb.click('#create-server')
-            print("SUBMIT_CLICKED")
-            for i in range(10):
-                time.sleep(1)
-                u = sb.get_current_url()
-                print("T+%d URL %s" % (i + 1, u))
-                if 'create' not in u:
-                    break
-            print("AFTER_URL", sb.get_current_url())
-            print("AFTER_ALERTS", sb.execute_script(JS_ALERTS))
-            print("AFTER_BODY", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,400);})()"))
+                arr = __import__('json').loads(links or "[]")
+            except Exception:
+                arr = []
+            edit = [h for h in arr if 'edit?id=' in h]
+            if edit:
+                u = edit[0]
+                if u.startswith('/'):
+                    u = 'https://dashboard.katabump.com' + u
+                sb.open(u)
+                time.sleep(2.5)
+                print("EDIT_URL", sb.get_current_url())
+                print("EDIT_TEXT", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1500);})()"))
+            sb.open("https://dashboard.katabump.com/domains")
+            time.sleep(2.5)
+            print("DOMAINS_URL", sb.get_current_url())
+            print("DOMAINS_TEXT", sb.execute_script("(function(){var c=document.body.cloneNode(true); c.querySelectorAll('style,script').forEach(function(e){e.remove();}); return (c.innerText||'').replace(/\\s+/g,' ').slice(0,1000);})()"))
+            print("DOMAIN_LINKS", sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href]')).map(function(a){return a.getAttribute('href');}).filter(function(h){return /domain/i.test(h);}).slice(0,20))"))
         PYEOF
         xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 op_tmp.py 2>&1 | tee op.log
