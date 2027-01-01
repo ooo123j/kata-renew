@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         acct: [1, 2]
     steps:
@@ -53,7 +54,16 @@ jobs:
         em = ka.EMAIL
         print("ACCT", acct, "EMAIL_MASK", (em[:2] + "***" + em[em.find("@"):]) if "@" in em else "(empty)")
         with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
+            try:
+                sb.open("https://api.ip.sb/ip")
+                print("EXIT_IP", (sb.get_text("body") or "").strip()[:60])
+            except Exception as e:
+                print("ip err", e)
             ok = ka.login(sb)
+            if not ok:
+                time.sleep(5)
+                print("RETRY LOGIN ...")
+                ok = ka.login(sb)
             print("LOGIN_OK", ok)
             if ok:
                 time.sleep(3)
