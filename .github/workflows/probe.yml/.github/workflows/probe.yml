@@ -1,0 +1,135 @@
+name: Kata Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  op:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+
+    - name: 🛠️ 安装依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install seleniumbase requests pyautogui pillow
+        seleniumbase install chromedriver
+
+    - name: 🌉 启动本地代理桥接
+      env:
+        BRIDGE_UPSTREAM: ${{ secrets.HTTPS_PROXY_URL }}
+      run: |
+        export BRIDGE_UPSTREAM="$(BRIDGE_UPSTREAM="$BRIDGE_UPSTREAM" python3 -c 'import os,re;u=os.environ["BRIDGE_UPSTREAM"].strip();u=u if "://" in u else "https://"+u;h,s,t=u.rpartition("@");print(h+s+re.sub(r"^[^:/]+(:[0-9]+)?/?$","tubo.datipy.us.ci:8997",t))')"
+        nohup python3 local_bridge.py > bridge.log 2>&1 &
+        sleep 1
+        cat bridge.log || true
+
+    - name: 🧦 账号1新服务器探测
+      env:
+        K1_EMAIL: ${{ secrets.KATABUMP_EMAIL }}
+        K1_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
+      run: |
+        cat > op_tmp.py <<'PYEOF'
+        import os, time, json
+        from seleniumbase import SB
+        import app as ka
+        
+        ka.EMAIL = os.environ.get("K1_EMAIL", "")
+        ka.PASSWORD = os.environ.get("K1_PASSWORD", "")
+        
+        
+        def login_v2(sb):
+            sb.uc_open_with_reconnect("https://dashboard.katabump.com/auth/login", reconnect_time=8)
+            time.sleep(8)
+            sb.wait_for_element('input[type="email"]', timeout=20)
+            try:
+                for btn in sb.find_elements("button"):
+                    if "Accept" in (btn.text or ""):
+                        btn.click()
+                        time.sleep(0.5)
+                        break
+            except Exception:
+                pass
+            ka.js_fill_input(sb, 'input[type="email"]', ka.EMAIL)
+            time.sleep(1)
+            ka.js_fill_input(sb, 'input[type="password"]', ka.PASSWORD)
+            time.sleep(3)
+            has = sb.execute_script('return !!document.querySelector("input[name=cf-turnstile-response]")')
+            if has:
+                try:
+                    ka.handle_turnstile(sb)
+                except Exception:
+                    pass
+            sb.press_keys('input[name="password"]', '\n')
+            for _ in range(15):
+                time.sleep(1)
+                if '/dashboard' in sb.get_current_url():
+                    return True
+            return False
+        
+        
+        def sget(sb, url, n=1500):
+            js = "return (function(){try{var x=new XMLHttpRequest(); x.open('GET', %s, false); x.send(); return x.status+'|'+(x.responseText||'').slice(0,%d);}catch(e){return 'ERR '+e;}})()" % (json.dumps(url), n)
+            try:
+                return sb.execute_script(js) or ""
+            except Exception as e:
+                return "EXC " + str(e)[:200]
+        
+        
+        with SB(uc=True, headless=False, proxy="http://127.0.0.1:1081") as sb:
+            ok = False
+            for _t in range(3):
+                try:
+                    ok = login_v2(sb)
+                except Exception as e:
+                    print("LOGIN_EXC", str(e)[:200], flush=True)
+                print("LOGIN_TRY", _t + 1, ok, flush=True)
+                if ok:
+                    break
+                time.sleep(8)
+            if not ok:
+                raise SystemExit(1)
+        
+            print("DASH_TEXT", sb.execute_script("return document.body.innerText.replace(/\\s+/g,' ').slice(0,700)"), flush=True)
+            links = sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('a[href*=\"/servers/edit?id=\"]')).map(function(a){return a.getAttribute('href');}))")
+            print("EDITLINKS", links, flush=True)
+            arr = json.loads(links or "[]")
+            if not arr:
+                raise SystemExit(1)
+            href = arr[0]
+            sb.open(href if href.startswith("http") else ("https://dashboard.katabump.com" + href))
+            time.sleep(2.5)
+        
+            vals = json.loads(sb.execute_script("return JSON.stringify(Array.from(document.querySelectorAll('#go-server input, #go-server textarea')).map(function(e){return e.value||'';}))") or "[]")
+            print("VALS_LEN", [len(v) for v in vals], flush=True)
+            link = vals[0] if len(vals) > 0 else ""
+            ident = vals[1] if len(vals) > 1 else ""
+            pw = vals[2] if len(vals) > 2 else ""
+            print("LINK", link, "IDENT", ident, "PW_LEN", len(pw), flush=True)
+            sid = link.rstrip("/").split("/")[-1]
+            print("SID", sid, flush=True)
+            print("PAGE_HINT", sb.execute_script("return document.body.innerText.replace(/\\s+/g,' ').slice(0,400)"), flush=True)
+        
+            sb.open("https://control.katabump.com/auth/login")
+            time.sleep(2.5)
+            ka.js_fill_input(sb, 'input[name="username"]', ident)
+            ka.js_fill_input(sb, 'input[name="password"]', pw)
+            sb.click('button[type="submit"]')
+            time.sleep(6)
+            print("CP URL", sb.get_current_url(), flush=True)
+        
+            print("=====SERVER=====", flush=True)
+            print(sget(sb, "https://control.katabump.com/api/client/servers/" + sid, 1300)[:1300], flush=True)
+            print("=====FILES=====", flush=True)
+            print(sget(sb, "https://control.katabump.com/api/client/servers/" + sid + "/files/list?directory=%2F", 500)[:500], flush=True)
+            print("=====STARTUP=====", flush=True)
+            print(sget(sb, "https://control.katabump.com/api/client/servers/" + sid + "/startup", 700)[:700], flush=True)
+        PYEOF
+        (xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python3 -u op_tmp.py 2>&1 || true) | tee op.log
+        cat op.log >> "$GITHUB_STEP_SUMMARY"
